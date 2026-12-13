@@ -228,6 +228,7 @@ class PlanState:
         """Ask for a fresh security review of an in-flight plan (PR monitoring)
         without discarding the checkpoint, breakdown or sequence: merged PRs stay as they are."""
         self._archive("security", reason)
+        self._withdraw_replaced_review("security")
         self._set_status("security", "needs_rerun", reason=reason)
         self.meta["review_in_place"] = True
         self.save()
@@ -250,8 +251,10 @@ class PlanState:
 
     def store_stage(self, name: str, data: dict) -> None:
         """Store a validated stage output, archiving it and later stages first."""
-        in_place = name == "security" and self.meta.pop("review_in_place", False)
+        in_place = name == "security" and self.review_in_place
         if in_place:
+            self._archive("security", "security re-submitted")
+            self._withdraw_replaced_review("security")
             self._set_status("security", "missing")
         else:
             self.invalidate_from(name, f"{name} re-submitted")
@@ -271,10 +274,12 @@ class PlanState:
             changes = [f for f in data["findings"] if f.get("design_change")]
             if changes:
                 self._route("security", changes)
-            elif in_place:
-                self._in_place_steps("security")
         if name == "boundary" and data["findings"]:
             self._route("boundary", data["findings"])
+        if in_place and self.review_in_place:
+            self._in_place_steps("security")
+        if in_place:
+            self._finish_in_place()
         self.save()
 
     # --- a review sends the plan back ---------------------------------
@@ -374,7 +379,10 @@ class PlanState:
         if rerun:
             self._rerun_for(review, rerun, n)
         else:
+            if review == "security" and self.review_in_place:
+                self._in_place_steps(review)
             self._set_status(review, "done", submitted=now())
+            self._finish_in_place()
 
     def _mark_rerun(self, name: str, reason: str) -> None:
         idx = STAGES.index(name)
