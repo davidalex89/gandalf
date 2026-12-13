@@ -23,7 +23,7 @@ from pathlib import Path
 from gandalf import checks
 from gandalf.schema import allowed_values
 from gandalf.schemas import STAGE_SCHEMAS
-from gandalf.state import PlanState
+from gandalf.state import PRIVACY_OFF, PlanState
 
 HERE = Path(__file__).parent
 OPEN_KEYS = ("questions", "proposals", "pauses", "verify")
@@ -224,6 +224,8 @@ def _allowed(stage: str) -> str:
 
 
 def build(plan: PlanState, stage: str, *, excerpts: bool = False, budget: int = 60_000) -> str:
+    if stage == "privacy" and not plan.privacy_review:
+        raise ValueError(PRIVACY_OFF)
     sections = [_template("_rules"), _template(stage), _allowed(stage)]
     if stage == "context":
         # the title only, so the trace lands on the right code; never the description,

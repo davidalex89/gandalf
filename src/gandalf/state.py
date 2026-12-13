@@ -20,8 +20,9 @@ from gandalf import SCHEMA_VERSION
 
 # The security review sees the design before the designer's checkpoint, so its fixes are
 # built into the PRs from the start; the boundary check looks at the states between PRs.
-STAGES = ("context", "intent", "design", "security", "approval", "decompose", "sequence", "boundary")
+STAGES = ("context", "intent", "design", "security", "privacy", "approval", "decompose", "sequence", "boundary")
 MODEL_STAGES = tuple(s for s in STAGES if s != "approval")
+PRIVACY_OFF = "privacy: this plan was created without the privacy review, so it has no privacy stage"
 
 
 def now() -> str:
@@ -72,7 +73,7 @@ class PlanState:
     @classmethod
     def create(cls, plan_dir: Path, *, repo: dict, scan: dict, feature_title: str,
                feature_text: str | None, supporting: list[Path] | None = None,
-               force_full: bool = False) -> "PlanState":
+               force_full: bool = False, privacy_review: bool = False) -> "PlanState":
         state_dir = Path(plan_dir) / ".state"
         existing = _read(state_dir / "meta.json")
         stored = state_dir / "input" / "feature.md"
@@ -90,12 +91,14 @@ class PlanState:
                 "created": now(),
                 "feature": {"title": feature_title},
                 "force_full": force_full,
-                "stages": {s: {"status": "missing"} for s in STAGES},
+                "stages": {s: {"status": "missing"} for s in STAGES if privacy_review or s != "privacy"},
                 "frozen": [],
                 "omissions": [],
                 "verify": {},
                 "mismatches": [],
             }
+            if privacy_review:
+                meta["privacy_review"] = True
         meta["repo"] = repo
         meta["scanned"] = now()
         _write(state_dir / "meta.json", meta)
@@ -129,6 +132,15 @@ class PlanState:
 
     def status(self, name: str) -> str:
         return self.meta["stages"][name]["status"]
+
+    @property
+    def privacy_review(self) -> bool:
+        """The choice the plan was created with; meta holds 'privacy_review': True only when on."""
+        return bool(self.meta.get("privacy_review"))
+
+    def active_stages(self) -> tuple[str, ...]:
+        """The stages this plan runs, in order: STAGES without 'privacy' when its review is off."""
+        return STAGES if self.privacy_review else tuple(s for s in STAGES if s != "privacy")
 
     @property
     def review_in_place(self) -> bool:
@@ -167,12 +179,13 @@ class PlanState:
 
     def invalidate_from(self, name: str, reason: str) -> None:
         """Archive ``name`` and every later stage; they must be produced again."""
-        start = STAGES.index(name)
-        for later in STAGES[start:]:
+        stages = self.active_stages()
+        start = stages.index(name)
+        for later in stages[start:]:
             self._archive(later, reason)
             self._set_status(later, "missing")
             self._withdraw_open_items(later)
-        if "approval" in STAGES[start:]:
+        if "approval" in stages[start:]:
             self.meta.pop("review_in_place", None)
 
     def _withdraw_open_items(self, stage: str) -> None:
@@ -385,12 +398,13 @@ class PlanState:
             self._finish_in_place()
 
     def _mark_rerun(self, name: str, reason: str) -> None:
-        idx = STAGES.index(name)
-        for later in STAGES[idx + 1:]:
+        stages = self.active_stages()
+        idx = stages.index(name)
+        for later in stages[idx + 1:]:
             self._archive(later, reason)
             self._set_status(later, "missing")
             self._withdraw_open_items(later)
-        if "approval" in STAGES[idx + 1:]:
+        if "approval" in stages[idx + 1:]:
             self.meta.pop("review_in_place", None)
         self._set_status(name, "needs_rerun", reason=reason)
 
@@ -649,7 +663,7 @@ class PlanState:
 
     # --- progress -------------------------------------------------------------------
     def next_action(self) -> dict:
-        for stage in STAGES:
+        for stage in self.active_stages():
             status = self.status(stage)
             if stage == "approval":
                 if status != "done":
