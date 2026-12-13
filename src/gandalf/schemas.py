@@ -373,6 +373,8 @@ PR = Obj({
     # the security review's fixes this PR builds in: each one is in its changes,
     # steps and Done when, not added on top
     "security": Opt(List(Str(S_ID), unique=True)),
+    # the privacy review's fixes, the same way; only a plan with that review has them
+    "privacy": Opt(List(Str(P_ID), unique=True)),
 })
 
 SEQUENCE = Obj({
