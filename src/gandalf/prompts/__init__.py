@@ -6,6 +6,7 @@
 | intent    | the designer's input and supporting files                   | repo code                    |
 | design    | intent brief, repo context, relevant code                    | the question transcript      |
 | security  | design, inventory, what's already settled                   | any planning conversation    |
+| privacy   | design, inventory, personal data, the security fixes, what's already settled | any planning conversation |
 | decompose | approved design (no rejected alternatives), intent ids, repo context | the transcript       |
 | sequence  | decomposition, design, intent ids, repo context, fixes to build in | the transcript         |
 | boundary  | PR list, in-between states, decisions, fixes to build in, what's already settled | any planning conversation |
@@ -20,9 +21,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from gandalf import checks
+from gandalf import checks, references
 from gandalf.schema import allowed_values
-from gandalf.schemas import STAGE_SCHEMAS
+from gandalf.schemas import stage_schema
 from gandalf.state import PRIVACY_OFF, PlanState
 
 HERE = Path(__file__).parent
@@ -77,15 +78,26 @@ def _intent_ids(plan: PlanState) -> dict:
             "constraints": intent["constraints"], "out_of_scope": intent["out_of_scope"]}
 
 
-def _fixes_to_build(plan: PlanState) -> list[dict]:
-    """The security review's fixes a PR must build in, in its own words."""
-    security = plan.stage("security")
-    if not security:
+def _latest_privacy(plan: PlanState) -> dict | None:
+    """The latest privacy review so far, stored or archived: where the fixes the designer decided
+    against are read from. None for a plan without the review, or before it has run."""
+    reviews = plan.privacy_reviews() if plan.privacy_review else []
+    return reviews[-1] if reviews else None
+
+
+def _fixes_to_build(plan: PlanState, key: str = "security") -> list[dict]:
+    """The fixes of a review (the security review, or with key 'privacy' the privacy review) that a
+    PR must build in, in its own words. A security fix the designer decided against is left out."""
+    review = plan.stage(key)
+    if not review:
         return []
-    required = {f["id"] for f in checks.applied_findings(security)}
+    decided = _latest_privacy(plan) if key == "security" else None
+    if decided is not None:
+        review = checks.without_decided(review, decided, len(plan.security_reviews()))
+    required = {f["id"] for f in checks.applied_findings(review)}
     return [{"id": f["id"], "summary": f["summary"], "requirement": f["requirement"],
              "concerns": f["concerns"], "kind": "required" if f["id"] in required else "consider"}
-            for f in checks.placed_findings(security)]
+            for f in checks.placed_findings(review)]
 
 
 # What the breakdown and sequencing read from the approved design: what was decided and what
@@ -215,18 +227,39 @@ def _verification(plan: PlanState, stage: str) -> str:
     return "\n".join(lines)
 
 
-def _allowed(stage: str) -> str:
-    """The exact values every enum field accepts, generated from the schema."""
+def _allowed(plan: PlanState, stage: str) -> str:
+    """The exact values every enum field accepts, generated from the plan's schema for the stage."""
     lines = ["## Allowed values", "", "Use exactly these values (lowercase, with underscores):", ""]
     lines += [f"- `{path}`: {', '.join(f'`{c}`' for c in choices)}"
-              for path, choices in allowed_values(STAGE_SCHEMAS[stage])]
+              for path, choices in allowed_values(stage_schema(stage, plan.privacy_review))]
     return "\n".join(lines) + "\n"
+
+
+def _categories_block() -> str:
+    """The data category names a personal data entry may use, with their credit."""
+    names = "\n".join(f"- {name}" for name in references.data_categories())
+    return ("## Data categories for `personal_data`\n\nUse a name from this list exactly, or `other`.\n\n"
+            f"{references.category_credit()}\n\n{names}\n")
+
+
+def _core_block() -> str:
+    """The NIST Privacy Framework items a privacy fix may cite: id, then its wording."""
+    items = "\n".join(f"- {item['id']}: {item['text']}" for item in references.privacy_core())
+    return ("## NIST Privacy Framework items a fix may cite\n\nThese are the only items a fix may cite. "
+            "Put one item's id in `citation`.\n\n" + items + "\n")
+
+
+BOUNDARY_PRIVACY = (
+    "## Privacy fixes\n\nThe PR list shows each PR's `privacy` list next to its `security` list. For each "
+    "privacy fix to build in, check that it is in place by the state that needs it: a fix that lands after "
+    "the PR that starts collecting, keeping or showing the data it protects leaves that data unprotected "
+    "in between.\n")
 
 
 def build(plan: PlanState, stage: str, *, excerpts: bool = False, budget: int = 60_000) -> str:
     if stage == "privacy" and not plan.privacy_review:
         raise ValueError(PRIVACY_OFF)
-    sections = [_template("_rules"), _template(stage), _allowed(stage)]
+    sections = [_template("_rules"), _template(stage), _allowed(plan, stage)]
     if stage == "context":
         # the title only, so the trace lands on the right code; never the description,
         # so this stage still records only how the repo works
@@ -243,6 +276,9 @@ def build(plan: PlanState, stage: str, *, excerpts: bool = False, budget: int = 
             else:
                 sections.append(f"## Supporting file: {f.name}\n\n(binary file at `{f}`; open it if you can read it)\n")
     elif stage == "design":
+        if plan.privacy_review:
+            sections.append(_template("design_privacy"))
+            sections.append(_categories_block())
         sections.append(_block("Intent brief", _strip_open(plan.stage("intent"))))
         sections.append(_block("Repo context", _repo_context(plan)))
         previous = plan.previous_design()
@@ -272,24 +308,37 @@ def build(plan: PlanState, stage: str, *, excerpts: bool = False, budget: int = 
         fixes = _fixes_to_build(plan)
         if fixes:
             sections.append(_block("Security fixes to build in (each in exactly one PR's `security`)", fixes))
+        if plan.privacy_review:
+            privacy_fixes = _fixes_to_build(plan, "privacy")
+            if privacy_fixes:
+                sections.append(_block("Privacy fixes to build in (each in exactly one PR's `privacy`)", privacy_fixes))
     elif stage == "boundary":
         design = plan.stage("design")
         sections.append(_block("Design", {"summary": design["summary"], "capabilities": design["capabilities"],
                                           "decisions": [d for d in design["decisions"] if d["status"] != "superseded"]}))
         sections.append(_block("Intent ids", _intent_ids(plan)))
         sections.append(_block("Security fixes to build in", _fixes_to_build(plan)))
+        if plan.privacy_review:
+            sections.append(_block("Privacy fixes to build in", _fixes_to_build(plan, "privacy")))
         # what the designer already settled, the same list the security reviewer gets, so a state
         # that matches it is not raised as a gap; still no planning conversation
         settled = checks.settled(plan.stage("intent"), design, plan.security_reviews())
+        decided = _latest_privacy(plan)
+        if decided is not None:
+            settled += checks.decided_settled(decided)
         if settled:
             sections.append(_block("Already settled (a state that matches one of these is not a gap)", settled))
         sequence = plan.stage("sequence")
-        prs = [{k: p.get(k) for k in ("id", "title", "type", "capability", "goal", "depends_on", "security",
-                                      "contracts_exposed", "schema_change", "switch_off", "behaviour_change", "rollback")
-                                      if p.get(k) is not None}
+        shown = ("id", "title", "type", "capability", "goal", "depends_on", "security",
+                 "contracts_exposed", "schema_change", "switch_off", "behaviour_change", "rollback")
+        if plan.privacy_review:
+            shown = shown[:shown.index("security") + 1] + ("privacy",) + shown[shown.index("security") + 1:]
+        prs = [{k: p.get(k) for k in shown if p.get(k) is not None}
                | {"changes": [{"path": c["path"], "what": c["what"]} for c in p["changes"]],
                   "done_when": [d["outcome"] for d in p["done_when"]]} for p in sequence["prs"]]
         sections.append(_block("PR list", prs))
+        if plan.privacy_review:
+            sections.append(BOUNDARY_PRIVACY)
         sections.append(_block("The sequence stage's own in-between states", sequence["boundaries"]))
         sections.append(_block("Order of operations", sequence["order_of_operations"]))
     elif stage == "security":
@@ -298,12 +347,49 @@ def build(plan: PlanState, stage: str, *, excerpts: bool = False, budget: int = 
         sections.append(_block("Inventory of what's new", design["inventory"]))
         if design.get("external"):
             sections.append(_block("External dependencies and client apps (other teams)", design["external"]))
-        earlier = checks.earlier_requirements(plan.security_reviews())
+        reviews = plan.security_reviews()
+        decided = _latest_privacy(plan)
+        if decided is not None and reviews:
+            # the reviewer is never asked to keep or drop a fix the designer decided against
+            reviews = reviews[:-1] + [checks.without_decided(reviews[-1], decided, len(reviews))]
+        earlier = checks.earlier_requirements(reviews)
         if earlier:
             sections.append(_block("Requirements from the earlier review (keep each, or drop it with a reason)", earlier))
         settled = checks.settled(plan.stage("intent"), design, plan.security_reviews())
+        if decided is not None:
+            settled += checks.decided_settled(decided)
         if settled:
             sections.append(_block("Already settled (re-open only with a new reason)", settled))
+    elif stage == "privacy":
+        design = plan.stage("design")
+        sections.append(_block("Design", {k: design[k] for k in ("summary", "contracts", "capabilities", "data_model",
+                                                                 "components", "wiring")}))
+        sections.append(_block("Inventory of what's new", design["inventory"]))
+        sections.append(_block("Personal data the design lists", design["personal_data"]))
+        if design.get("external"):
+            sections.append(_block("External dependencies and client apps (other teams)", design["external"]))
+        reviews = plan.privacy_reviews()
+        decided = reviews[-1] if reviews else None
+        security_reviews = plan.security_reviews()
+        security = checks.without_decided(plan.stage("security"), decided, len(security_reviews))
+        n = len(security_reviews)
+        sections.append(_block("Fixes the security review requires (name one in `conflicts_with` as shown)",
+                               [{"ref": f"review {n} {f['id']}", "summary": f["summary"], "severity": f["severity"],
+                                 "requirement": f["requirement"]}
+                                for f in security["findings"]
+                                if f["response"] in ("mitigate", "eliminate") and f.get("requirement")]))
+        lost = {d["ref"] for d in (decided or {}).get("decided_against") or []}
+        earlier = [r for r in checks.earlier_requirements(reviews, label="privacy") if r["ref"] not in lost]
+        if earlier:
+            sections.append(_block("Requirements from the earlier privacy review (keep each, or drop it with a reason)",
+                                   earlier))
+        if lost:
+            sections.append(_block("Decided against (copy each into `decided_against` unchanged)",
+                                   decided["decided_against"]))
+        settled = checks.settled(plan.stage("intent"), design, reviews, label="privacy")
+        if settled:
+            sections.append(_block("Already settled (re-open only with a new reason)", settled))
+        sections.append(_core_block())
     if stage in ("context", "intent", "decompose", "sequence"):
         # a re-run starts from its own last output instead of redoing the work; the
         # security reviewer and the boundary check always start fresh, so they stay independent
@@ -317,14 +403,14 @@ def build(plan: PlanState, stage: str, *, excerpts: bool = False, budget: int = 
     answers = _own_answers(plan, stage)
     if answers:
         sections.append(answers)
-    if stage not in ("security", "boundary"):      # the reviews stay independent of the conversation
+    if stage not in ("security", "privacy", "boundary"):      # the reviews stay independent of the conversation
         earlier = _earlier_answers(plan, stage)
         if earlier:
             sections.append(earlier)
     verification = _verification(plan, stage)
     if verification:
         sections.append(verification)
-    if excerpts and stage not in ("intent", "security", "boundary"):
+    if excerpts and stage not in ("intent", "security", "privacy", "boundary"):
         ex = _excerpts(plan, stage, budget)
         if ex:
             sections.append(ex)
