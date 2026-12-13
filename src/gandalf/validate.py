@@ -76,6 +76,67 @@ def _assumptions(plan: PlanState, data: dict, report: checks.Report) -> None:
                                  "answer left to you")
 
 
+def _earlier_privacy(plan: PlanState) -> dict | None:
+    """The latest privacy review so far, stored or archived: where the fixes the designer decided
+    against are read from. None for a plan without the review, or before it has run."""
+    reviews = plan.privacy_reviews() if plan.privacy_review else []
+    return reviews[-1] if reviews else None
+
+
+def _without_decided_refs(data: dict, lost: set[str]) -> dict:
+    """The review as check_carried should see it: a fix the designer decided against needs no
+    keep or drop (and may be dropped), so its drops, and the keeps rejected separately, are left out."""
+    if not lost:
+        return data
+    return {**data, "dropped": [d for d in data.get("dropped") or [] if d["ref"] not in lost],
+            "findings": [{k: v for k, v in f.items() if k != "keeps"} if f.get("keeps") in lost else f
+                         for f in data["findings"]]}
+
+
+def _keeps_decided(data: dict, lost: set[str], label: str, report: checks.Report) -> None:
+    for f in data["findings"]:
+        if f.get("keeps") in lost:
+            report.errors.append(f"{label}: {f['id']} keeps {f['keeps']}, which the designer decided against: "
+                                 "drop it with the designer's decision as the reason, or re-open it with why_now")
+
+
+def _new_decided_against(plan: PlanState, d: dict, reviews: list[dict], security_reviews: list[dict],
+                         report: checks.Report) -> None:
+    """A fix the designer decided against is recorded only against a question the privacy review asked
+    about it, the designer answered, and that names the losing fix or a finding that conflicts with it."""
+    ref = d["ref"]
+    if d["review"] == "security":
+        found = re.fullmatch(r"review (\d+) (S-\d+)", ref)
+        asked_of = security_reviews
+    else:
+        found = re.fullmatch(r"privacy review (\d+) (P-\d+)", ref)
+        asked_of = reviews
+    if not found:
+        form = "'review n S-m'" if d["review"] == "security" else "'privacy review n P-m'"
+        report.errors.append(f"privacy: decided against {ref} is a {d['review']} fix, so its ref has "
+                             f"the form {form}")
+    elif not (0 < int(found[1]) <= len(asked_of)
+              and any(f["id"] == found[2] for f in asked_of[int(found[1]) - 1]["findings"])):
+        report.errors.append(f"privacy: decided against {ref} names a fix that {d['review']} review "
+                             f"{found[1]} doesn't have")
+    q = plan.answers["questions"].get(d["question"])
+    if q is None or q["stage"] != "privacy" or q["status"] not in ("answered", "accepted_proposal", "delegated"):
+        report.errors.append(f"privacy: decided against {ref} cites {d['question']}, which isn't a question "
+                             "the privacy review asked and the designer answered")
+        return
+    # the stored question has no `about`: read it from the review that asked it
+    for n, review in enumerate(reviews, 1):
+        for asked in review.get("questions") or []:
+            if asked["question"] != q["question"] or not asked.get("about"):
+                continue
+            for f in review["findings"]:
+                if f["id"] == asked["about"] and (ref == f"privacy review {n} {f['id']}"
+                                                  or ref in (f.get("conflicts_with") or [])):
+                    return
+    report.errors.append(f"privacy: decided against {ref} cites {d['question']}, whose question isn't about "
+                         "that fix or a finding that conflicts with it")
+
+
 def _require(plan: PlanState, *stages: str) -> list[str]:
     return [f"{s} must be completed first" for s in stages if plan.status(s) != "done"]
 
@@ -122,7 +183,7 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
     if order:
         report.errors += order
         return
-    if stage in ("design", "decompose", "sequence"):     # where new code is planned
+    if stage in ("design", "decompose", "sequence", "privacy"):     # where new code is planned
         report.errors += secrets.scan(data)
     _open_items(plan, stage, data, report)
     repo = checks.RepoView.for_plan(plan.meta["repo"])
@@ -160,8 +221,11 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
                                      "(this text isn't one)")
         for d in _dupes([x["id"] for x in data["decisions"]] + [c["id"] for c in data["contracts"]]
                         + [n["id"] for n in data["inventory"]] + [x["id"] for x in data["precursors"]]
-                        + [e["id"] for e in data.get("external") or []]):
+                        + [e["id"] for e in data.get("external") or []]
+                        + ([x["id"] for x in data.get("personal_data") or []] if plan.privacy_review else [])):
             report.errors.append(f"duplicate id {d}")
+        if plan.privacy_review:
+            report.extend(checks.check_personal_data(data))
         dec_ids = {d["id"] for d in data["decisions"]}
         contracts = {c["id"] for c in data["contracts"]}
         answered = {qid for qid, q in plan.answers["questions"].items()
@@ -171,6 +235,8 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
         # design elaborates on a re-run; never one that was accepted or recorded as a limitation
         design_findings = {f["id"] for r in plan.security_reviews() for f in r["findings"]
                            if f["response"] in ("mitigate", "eliminate")}
+        privacy_findings = {f["id"] for r in plan.privacy_reviews() for f in r["findings"]
+                            if f["response"] in ("mitigate", "eliminate")} if plan.privacy_review else set()
         boundary_findings = {f["id"] for r in plan.boundary_checks() for f in r["findings"] if f.get("design_change")}
         for d in data["decisions"]:
             src = d["source"]
@@ -183,6 +249,9 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
                     f"a resolved pause (PA-n), 'intent' or 'checkpoint'. {_ref_status(plan, src['ref'])}")
             if src["kind"] == "security" and src["ref"] not in design_findings:
                 report.errors.append(f"{d['id']}: source security must name a security finding that asked "
+                                     f"for a fix, a design change or a requirement (got {src['ref']})")
+            if src["kind"] == "privacy" and src["ref"] not in privacy_findings:
+                report.errors.append(f"{d['id']}: source privacy must name a privacy finding that asked "
                                      f"for a fix, a design change or a requirement (got {src['ref']})")
             if src["kind"] == "boundary" and src["ref"] not in boundary_findings:
                 report.errors.append(f"{d['id']}: source boundary must name a boundary finding that asked "
@@ -319,7 +388,14 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
     elif stage == "security":
         design = plan.stage("design")
         report.extend(checks.check_security(data, design))
-        report.extend(checks.check_carried(data, checks.earlier_requirements(plan.security_reviews())))
+        # what the designer decided against, read from the latest privacy review: settled, and neither
+        # required to be kept or dropped nor allowed to be kept
+        decided = _earlier_privacy(plan)
+        lost = {d["ref"] for d in (decided or {}).get("decided_against") or []}
+        report.extend(checks.check_carried(
+            _without_decided_refs(data, lost),
+            [r for r in checks.earlier_requirements(plan.security_reviews()) if r["ref"] not in lost]))
+        _keeps_decided(data, lost, "security", report)
         known = ({o["id"] for o in plan.stage("intent")["outcomes"]} | {b["id"] for b in plan.stage("intent")["behaviours"]}
                  | {d["id"] for d in design["decisions"]})
         for f in data["findings"]:
@@ -337,11 +413,59 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
                 report.errors.append(f"security: {f['id']} goes against {', '.join(f['contradicts'])}, so ask the "
                                      f"designer which wins (a question with about: {f['id']}), or make it a "
                                      "design_change if it's medium or above")
-        settled = {i["ref"] for i in checks.settled(plan.stage("intent"), design, plan.security_reviews())}
+        settled = {i["ref"] for i in checks.settled(plan.stage("intent"), design, plan.security_reviews())
+                   + checks.decided_settled(decided)}
         for f in data["findings"]:
             if f.get("reopens") and f["reopens"]["ref"] not in settled:
                 report.errors.append(f"security: {f['id']} re-opens {f['reopens']['ref']!r}, which isn't in the "
                                      "settled list: copy its ref exactly, or leave out reopens for a new finding")
+
+    elif stage == "privacy":
+        design = plan.stage("design")
+        reviews = plan.privacy_reviews()
+        decided = reviews[-1] if reviews else None
+        security_reviews = plan.security_reviews()
+        # the security fixes still wanted: a fix the designer decided against is gone from the review
+        security = checks.without_decided(plan.stage("security"), decided, len(security_reviews))
+        report.extend(checks.check_privacy(data, design, security))
+        carried = (decided or {}).get("decided_against") or []
+        entries = data.get("decided_against") or []
+        lost = {d["ref"] for d in carried + entries}
+        report.extend(checks.check_carried(
+            _without_decided_refs(data, lost),
+            [r for r in checks.earlier_requirements(reviews, label="privacy") if r["ref"] not in lost],
+            label="privacy"))
+        _keeps_decided(data, lost, "privacy", report)
+        known = ({o["id"] for o in plan.stage("intent")["outcomes"]} | {b["id"] for b in plan.stage("intent")["behaviours"]}
+                 | {d["id"] for d in design["decisions"]})
+        for f in data["findings"]:
+            for ref in f.get("breaks") or []:
+                if ref not in known:
+                    report.errors.append(f"privacy: {f['id']} breaks {ref}, which the brief and design don't have")
+        # a fix that goes against a decision or a security fix reaches the designer, with the two as options
+        decisions = {d["id"] for d in design["decisions"] if d["status"] != "superseded"}
+        for f in data["findings"]:
+            for did in f.get("contradicts") or []:
+                if did not in decisions:
+                    report.errors.append(f"privacy: {f['id']} contradicts {did}, which isn't a current design decision")
+            against = (f.get("contradicts") or []) + (f.get("conflicts_with") or [])
+            if against and not any(len(q.get("options") or []) == 2 for q in data.get("questions") or []
+                                   if q.get("about") == f["id"]):
+                report.errors.append(f"privacy: {f['id']} goes against {', '.join(against)}, so ask the designer "
+                                     f"which wins (a question with about: {f['id']} and exactly two options)")
+        settled = {i["ref"] for i in checks.settled(plan.stage("intent"), design, reviews, label="privacy")
+                   + checks.decided_settled(decided)}
+        for f in data["findings"]:
+            if f.get("reopens") and f["reopens"]["ref"] not in settled:
+                report.errors.append(f"privacy: {f['id']} re-opens {f['reopens']['ref']!r}, which isn't in the "
+                                     "settled list: copy its ref exactly, or leave out reopens for a new finding")
+        for old in carried:
+            if old not in entries:
+                report.errors.append(f"privacy: decided against {old['ref']} was in the earlier review: carry "
+                                     "the entry over unchanged")
+        for d in entries:
+            if d not in carried:
+                _new_decided_against(plan, d, reviews, security_reviews, report)
 
     elif stage == "boundary":
         report.extend(checks.check_boundary(data, plan.stage("sequence")))
