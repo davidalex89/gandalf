@@ -15,6 +15,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from gandalf import references
 from gandalf.repo import SKIP_DIRS, iter_files
 from gandalf.scan.detectors import MIGRATION_DIR, iac_kind_by_name
 
@@ -901,6 +902,94 @@ def check_security(security: dict, design: dict) -> Report:
                                  "(an OWASP Proactive Control, e.g. C1)")
         if f["response"] in ("accept", "transfer", "limitation") and not f.get("reason"):
             report.errors.append(f"security: {f['id']} is a {f['response']}, so it needs a reason")
+    return report
+
+
+def check_personal_data(design: dict) -> Report:
+    """The design's personal data list: each id used once and each category one of the names
+    GANDALF carries."""
+    report = Report()
+    entries = design.get("personal_data") or []
+    ids = [e["id"] for e in entries]
+    for dup in sorted({i for i in ids if ids.count(i) > 1}):
+        report.errors.append(f"design: duplicate personal data id {dup}")
+    categories = references.data_categories()
+    for e in entries:
+        if e["category"] not in categories:
+            report.errors.append(f"design: {e['id']} has category {e['category']!r}, which isn't on the list of "
+                                 "data categories GANDALF carries: use a name from that list exactly, or 'other'")
+    return report
+
+
+def check_privacy(privacy: dict, design: dict, security: dict) -> Report:
+    """The review of the personal data: every entry checked, an exposure case for every
+    capability, and each finding answered the way its response requires."""
+    report = Report()
+    data = {e["id"] for e in design.get("personal_data") or []}
+    inventory = {n["id"] for n in design["inventory"]}
+    checked = {c["data"] for c in privacy["checked"]}
+    for pid in sorted(data - checked):
+        report.errors.append(f"privacy: personal data entry {pid} was not checked")
+    for pid in sorted(checked - data):
+        report.errors.append(f"privacy: checked unknown personal data entry {pid}")
+    capabilities = {c["name"] for c in design["capabilities"]}
+    exposed = {x["capability"] for x in privacy["exposure_cases"]}
+    for name in sorted(capabilities - exposed):
+        report.errors.append(f"privacy: capability {name!r} needs an exposure case")
+    for name in sorted(exposed - capabilities):
+        report.errors.append(f"privacy: exposure case names {name!r}, which isn't one of the design's capabilities: "
+                             "copy its name exactly")
+    ids = [f["id"] for f in privacy["findings"]]
+    for dup in sorted({i for i in ids if ids.count(i) > 1}):
+        report.errors.append(f"privacy: duplicate finding id {dup}")
+    core = references.privacy_core_ids()
+    fixes = {f["id"] for f in security["findings"]
+             if f["response"] in ("mitigate", "eliminate") and f.get("requirement")}
+    for f in privacy["findings"]:
+        concerns = f["concerns"]
+        if concerns.startswith("PD-") and concerns not in data:
+            report.errors.append(f"privacy: {f['id']} concerns unknown {concerns}")
+        if concerns.startswith("N-") and concerns not in inventory:
+            report.errors.append(f"privacy: {f['id']} concerns unknown {concerns}")
+        if concerns.startswith("exposure:") and concerns[9:] not in capabilities:
+            report.errors.append(f"privacy: {f['id']} concerns an exposure case on unknown capability {concerns[9:]!r}")
+        for pid in f.get("data") or []:
+            if pid not in data:
+                report.errors.append(f"privacy: {f['id']} names unknown personal data {pid} in data")
+        fixed = f["response"] in ("mitigate", "eliminate")
+        if fixed and concerns.startswith("exposure:") and not f.get("data"):
+            report.errors.append(f"privacy: {f['id']} fixes an exposure case, so list the personal data its fix "
+                                 "applies to in data")
+        if f.get("design_change") and (
+                (f["severity"] == "low" and not f.get("breaks")) or not fixed):
+            report.errors.append(f"privacy: {f['id']}: design changes are for medium-or-above findings you "
+                                 "mitigate or eliminate")
+        named = sorted({m for k in ("summary", "issue", "requirement", "design_change")
+                        for m in re.findall(r"\b[OB]-\d+\b", str(f.get(k) or ""))})
+        if named and not f.get("breaks") and fixed:
+            report.errors.append(f"privacy: {f['id']} names {', '.join(named)} but leaves breaks empty: a fix that "
+                                 "protects something the brief states names it in breaks and is required whatever "
+                                 "its severity")
+        if f.get("breaks") and not fixed:
+            report.errors.append(f"privacy: {f['id']} breaks {', '.join(f['breaks'])}, so it must be fixed "
+                                 "(mitigate or eliminate), not accepted")
+        if f in applied_findings(privacy) and not f.get("requirement"):
+            report.errors.append(f"privacy: {f['id']} ({f['severity']}) needs a requirement (or a design_change)")
+        if fixed and not f.get("fix"):
+            report.errors.append(f"privacy: {f['id']} is a fix, so name its kind in fix")
+        if fixed and not f.get("citation"):
+            report.errors.append(f"privacy: {f['id']} is a fix, so cite one item from the NIST Privacy Framework "
+                                 "1.1 Core list GANDALF carries")
+        if f.get("citation") and f["citation"] not in core:
+            report.errors.append(f"privacy: {f['id']} cites {f['citation']}, which isn't on the NIST Privacy "
+                                 "Framework 1.1 Core list GANDALF carries")
+        if f["response"] in ("accept", "limitation") and not f.get("reason"):
+            report.errors.append(f"privacy: {f['id']} is a {f['response']}, so it needs a reason")
+        for ref in f.get("conflicts_with") or []:
+            sid = ref.split()[-1]
+            if sid not in fixes:
+                report.errors.append(f"privacy: {f['id']} conflicts with {ref}, which isn't a fix in the current "
+                                     "security review")
     return report
 
 
