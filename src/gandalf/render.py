@@ -119,8 +119,16 @@ class Planner:
         self.design = plan.stage("design")
         self.decompose = plan.stage("decompose")
         self.sequence = plan.stage("sequence")
+        # with the privacy review on, the security fixes the designer decided against are left out
+        # and the privacy review is read beside it; otherwise nothing here differs from a plan without it
+        privacy_reviews = plan.privacy_reviews() if plan.privacy_review else []
+        security = plan.stage("security")
+        if privacy_reviews:
+            security = checks.without_decided(security, privacy_reviews[-1], len(plan.security_reviews()))
         # each fix's PR comes from the sequence, which built it in
-        self.security = checks.with_placement(plan.stage("security"), self.sequence)
+        self.security = checks.with_placement(security, self.sequence)
+        self.privacy = (checks.with_placement(plan.stage("privacy"), self.sequence, key="privacy")
+                        if privacy_reviews else None)
         self.boundary = plan.stage("boundary")
         # a gap the designer carried stays on record even when a later re-run archived
         # the check that found it; one entry per finding id, the latest decision wins
@@ -132,11 +140,15 @@ class Planner:
         self.unit = "change set" if self.reduced else "PR"
 
         view = checks.RepoView.for_plan(self.repo)
+        placed = {"privacy": self.privacy} if self.privacy else {}
         report, derived = checks.check_plan(
             intent=self.intent, design=self.design, decompose=self.decompose,
             sequence=self.sequence, scan=self.scan, context=self.context, repo=view,
-            security=self.security, frozen={p["id"] for p in plan.meta.get("frozen", [])})
+            security=self.security, frozen={p["id"] for p in plan.meta.get("frozen", [])}, **placed)
         report.extend(checks.check_security(self.security, self.design))
+        if self.privacy:
+            report.extend(checks.check_personal_data(self.design))
+            report.extend(checks.check_privacy(self.privacy, self.design, self.security))
         if not report.ok:
             raise RenderError("the plan fails its checks:\n" + "\n".join(f"- {e}" for e in report.errors))
         self.report = report
@@ -164,6 +176,17 @@ class Planner:
             if (f["severity"] == "low" and not f.get("breaks") and f["response"] in ("mitigate", "eliminate")
                     and f.get("requirement") and (f.get("target_pr") in self.prs or f.get("target_pr") in self.external | self.clients)):
                 self.consider_by_pr.setdefault(f["target_pr"], []).append(f)
+        # the privacy fixes, grouped the same way: by the PR, request or handoff each was placed with
+        self.privacy_by_pr: dict[str, list[dict]] = {}
+        self.privacy_consider_by_pr: dict[str, list[dict]] = {}
+        if self.privacy:
+            self.privacy_applied = checks.applied_findings(self.privacy)
+            for f in self.privacy_applied:
+                self.privacy_by_pr.setdefault(f["target_pr"], []).append(f)
+            for f in self.privacy["findings"]:
+                if (f["severity"] == "low" and not f.get("breaks") and f["response"] in ("mitigate", "eliminate")
+                        and f.get("requirement") and (f.get("target_pr") in self.prs or f.get("target_pr") in self.external | self.clients)):
+                    self.privacy_consider_by_pr.setdefault(f["target_pr"], []).append(f)
         self.tier = checks.select_tier(self.sequence, plan.approved_pauses(), plan.meta.get("force_full", False))
 
     # --- reach -----------------------------------------------------------
@@ -315,7 +338,10 @@ class Planner:
         if not used and not self.plan.meta.get("models"):
             return "not recorded (this plan was made before GANDALF 1.1)"
         parts = []
-        for stage in ("context", "intent", "design", "security", "decompose", "sequence", "boundary"):
+        stages = ("context", "intent", "design", "security", "decompose", "sequence", "boundary")
+        if self.plan.privacy_review:
+            stages = stages[:4] + ("privacy",) + stages[4:]
+        for stage in stages:
             models = used.get(stage) or [settings.model_for(settings.for_plan(self.plan), stage)[0]]
             parts.append(f"{stage} {' then '.join(models)}")
         return ", ".join(parts)
@@ -1112,6 +1138,75 @@ class Planner:
         out.append("")
         return out
 
+    def privacy_lines(self) -> list[str]:
+        """Section 4's privacy review: what it found and what each finding came to, and the ways
+        the design could reveal something about a person."""
+        p = self.privacy
+        intro = ("A review of how the design handles personal data. It applies no law and makes no claim "
+                 "of legal compliance.")
+        out = ["### Privacy review", "", intro, ""]
+        out += ["#### Findings", ""]
+        if p["findings"]:
+            out += ["| ID | Severity | In short | Response | Outcome |", "|---|---|---|---|---|"]
+            applied = {f["id"] for f in self.privacy_applied}
+            for f in p["findings"]:
+                if f["id"] in applied:
+                    outcome = f"Applied to {f['target_pr']}: {f['requirement']}"
+                elif f.get("design_change"):
+                    outcome = f"Design changed: {f['design_change']}"
+                elif f["response"] == "limitation":
+                    outcome = f"Known limitation: {f.get('reason')}"
+                elif f["response"] == "accept":
+                    outcome = f"Accepted: {f.get('reason')}"
+                else:
+                    outcome = f"Considered, not applied: {f.get('reason') or 'below medium severity'}"
+                cite = f" ({f['citation']})" if f.get("citation") else ""
+                out.append(f"| {f['id']} | {f['severity']} | {f['summary']} | {f['response']} | {outcome}{cite} |")
+            out += ["", "#### Detail", ""]
+            out += [f"- **{f['id']}** ({f['concerns']}): {f['issue']}"
+                    + (f" *Re-opens {f['reopens']['ref']}: {f['reopens']['why_now']}*" if f.get("reopens") else "")
+                    + (f" *Keeps {f['keeps']}.*" if f.get("keeps") else "")
+                    for f in p["findings"]]
+        else:
+            out.append("None.")
+        if p.get("dropped"):
+            out += ["", "#### Dropped from the earlier review", ""]
+            out += [f"- **{d['ref']}**: {d['reason']}" for d in p["dropped"]]
+        out += ["", "#### Exposure cases", "",
+                _bullets([f"**{x['capability']}**: {x['case']}" for x in p["exposure_cases"]]), ""]
+        return out
+
+    def personal_data_lines(self) -> list[str]:
+        """One row per personal data entry, with the privacy fixes that apply to it."""
+        out = ["### Personal data", ""]
+        entries = self.design.get("personal_data") or []
+        if not entries:
+            return out + ["None.", ""]
+        out += ["| ID | What | Category | Whose | Why it is needed | Kept where | Kept for | Who can read it | Fixes |",
+                "|---|---|---|---|---|---|---|---|---|"]
+        for e in entries:
+            fixes = [f"{f['id']} ({f['fix'].replace('_', ' ')})" if f.get("fix") else f["id"]
+                     for f in self.privacy["findings"]
+                     if f["response"] in ("mitigate", "eliminate") and f.get("requirement")
+                     and (f["concerns"] == e["id"] or e["id"] in (f.get("data") or []))]
+            out.append(f"| {e['id']} | {e['name']} | {e['category']} | {e['whose']} | {e['why']} | {e['kept_where']} "
+                       f"| {e['kept_for']} | {', '.join(e['readable_by'])} | {', '.join(fixes) or 'None'} |")
+        out.append("")
+        return out
+
+    def decided_against_lines(self) -> list[str]:
+        """Every fix the designer decided against: which review asked for it, what won and why."""
+        out = ["### Decided against", ""]
+        items = self.privacy.get("decided_against") or []
+        if not items:
+            return out + ["None.", ""]
+        for d in items:
+            built = f" (built by {d['winner']})" if d.get("winner") else ""
+            out.append(f"- **{d['ref']}** ({'security' if d['review'] == 'security' else 'privacy'} review asked for it): "
+                       f"{d['summary']}. Instead: {d['won']}{built}. Your reason ({d['question']}): {d['reason']}")
+        out.append("")
+        return out
+
     def sequence_doc_lines(self, include_order: bool = True) -> list[str]:
         out = (["### Order", ""] + self.sequence_lines() + [""]) if include_order else []
         out += ["### Lanes and waves", ""] + self.build_grid()
@@ -1163,7 +1258,9 @@ class Planner:
                 f"- Re-asks after a later stage found something new: {m['reasks']}",
                 f"- Models: {self.models_line()}",
                 f"- Review rounds: the security review sent the design back {m['rounds']['design_from_security']} "
-                f"time(s); the boundary check sent the plan back {m['rounds']['replan_from_boundary']} time(s)",
+                + (f"time(s); the privacy review sent the design back {m['rounds']['design_from_privacy']} "
+                   if self.plan.privacy_review else "")
+                + f"time(s); the boundary check sent the plan back {m['rounds']['replan_from_boundary']} time(s)",
                 f"- Proposals accepted after \"don't know\": {m['answered_unknown_then_proposed']}",
                 f"- Pauses: {m['pauses']}", f"- Mismatches repaired: {m['mismatches']}", ""]
         return out
@@ -1426,6 +1523,8 @@ class Planner:
         out += self.design_lines(current_only=True, with_slice_map=False, with_decomposition=False)
         # 4. security
         out += ["", "## 4. Security", ""] + self.security_lines(part="findings")
+        if self.privacy:
+            out += self.privacy_lines() + self.personal_data_lines() + self.decided_against_lines()
         # 5. the work
         out += ["## 5. The work", ""]
         out += ["### Review these first", "", _bullets(self.review_first()), ""]
@@ -1482,7 +1581,9 @@ class Planner:
                      "risk": self.derived["risk"][pid],
                      "path_tags": {ch["path"]: self.tag(pid, ch["path"]) for ch in self.prs[pid]["changes"]},
                      "security": [{"finding": f["id"], "requirement": f["requirement"]}
-                                  for f in self.security_by_pr.get(pid, [])]}
+                                  for f in self.security_by_pr.get(pid, [])],
+                     **({"privacy": [{"finding": f["id"], "requirement": f["requirement"]}
+                                     for f in self.privacy_by_pr.get(pid, [])]} if self.privacy else {})}
                     for pid in self.order],
             "order": self.order,
             "lanes": self.derived["lanes"],
@@ -1499,6 +1600,8 @@ class Planner:
                          "available_after": dict(zip(("merged", "switched_on"), self.available_after(eid)))}
                         for eid, e in self.clients.items()],
             "security": {k: v for k, v in self.security.items() if k not in ("questions", "proposals", "pauses", "verify")},
+            **({"privacy": {k: v for k, v in self.privacy.items() if k not in ("questions", "proposals", "pauses", "verify")},
+                "decided_against": self.privacy.get("decided_against") or []} if self.privacy else {}),
             "questions": self.plan.answers["questions"],
             "pauses": self.plan.answers["pauses"],
             "metrics": self.plan.metrics(),
