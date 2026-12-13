@@ -46,7 +46,7 @@ call it `PLAN` below. Tell the designer where it is. Writing there is outside th
 project, so Claude Code may ask the designer to allow it.
 
 Each stage has a model. The defaults put the design, security and boundary stages on
-the strongest model, intent and decompose on a standard one, and context and sequence on
+the strongest model, context, intent and decompose on a standard one, and sequence on
 the fast one; a stage rejected twice in a row moves up a tier. The designer can change
 them in their settings file or for this plan. If they ask which models will run, show
 `gandalf models --out "PLAN"`. To change one for this plan:
