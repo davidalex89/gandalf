@@ -641,7 +641,7 @@ class PlanState:
         """Group similar errors: drop list indices and quoted values."""
         pattern = re.sub(r"\[\d+\]", "[n]", error)
         pattern = re.sub(r"'[^']*'", "'…'", pattern)
-        return re.sub(r"\b(PR|Q|PA|S|N|C|O|B|X|DEC)-\d+", r"\1-n", pattern)
+        return re.sub(r"\b(PR|Q|PA|S|N|C|O|B|X|DEC|PD|P)-\d+", r"\1-n", pattern)
 
     def log_summary(self) -> dict:
         entries = self.log_entries()
