@@ -52,11 +52,11 @@ S-m`. When one of your fixes would pull against one of them (the security fix ke
 record that yours would stop keeping, for example), name it in the finding's
 `conflicts_with`, copied exactly, and ask the designer which wins: a question in product
 terms with `about` set to your finding's id and exactly two options, the security fix and
-yours. When the designer has answered, keep the winning fix as a finding and record the
-one that lost under `decided_against`: its `ref`, which review it came from (`security` or
-`privacy`), a plain `summary` of what it asked for, what `won` in plain words, the `winner`
-(the finding id that now builds the winning fix), the `question` id and the designer's
-`reason`.
+yours. When the designer has answered, keep the winning fix as a finding (without
+`conflicts_with`) and record the one that lost under `decided_against`: its `ref`, which
+review it came from (`security` or `privacy`), a plain `summary` of what it asked for, what
+`won` in plain words, the `winner` (the finding id that now builds the winning fix), the
+`question` id and the designer's `reason`.
 
 **1. Personal data checklist.** For each personal data entry, ask the questions below and
 record the ones you asked under `checked`:
