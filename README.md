@@ -133,6 +133,7 @@ Each stage runs on a tier. Out of the box the tiers are Opus, Sonnet and Haiku:
 | Stage | Tier |
 |---|---|
 | Design, security review, boundary check | strong |
+| Privacy review (only plans that have it) | strong |
 | Repo context, intent, breakdown, PR monitor | standard |
 | Sequencing | fast |
 
@@ -154,6 +155,9 @@ fast = "haiku"
 design = "standard"             # a tier, or a model name
 sequence = "claude-sonnet-5-5"
 
+[review]
+privacy = true                  # new plans get the privacy review
+
 [retry]
 escalate_after = 2
 ```
@@ -166,6 +170,31 @@ GANDALF fills it in per stage:
 ```bash
 gandalf run --repo ~/code/my-app --feature feature.md --model-cmd "claude -p --model {model}"
 ```
+
+### The privacy review
+
+The privacy review is optional and off unless you ask for it. A plan that has it runs one
+more stage after the security review, on the strong tier, and one more model line,
+`privacy = "strong"` under `[stages]`, which plans without the review ignore.
+
+Turn it on for every new plan with `privacy = true` under `[review]` in `config.toml`, or
+for one new plan with `--privacy-review` on `gandalf scan` or `gandalf run`.
+`--no-privacy-review` leaves it off for one plan even when the file turns it on. A flag
+beats the file. A plan keeps the choice it was created with: a flag that disagrees with it
+is refused, and nothing in the plan folder changes. To go back to the default, remove
+`[review]` from the file and stop passing the flag; plans already created with the review keep it.
+
+`gandalf config` shows whether a new plan would get the review and where that comes from
+(command line, config or default). `gandalf config --brief` prints the same as one line,
+with the model for each stage and the settings file, or that there is none, and it never
+writes anything. Give it `--privacy-review` or `--no-privacy-review` to see what a new plan
+would get with that flag. `gandalf config --init --privacy-review` writes a starter file
+with `privacy = true` (without the flag it writes `privacy = false`).
+
+If you don't want a settings file, `gandalf config --decline` writes a small note,
+`settings-offer-declined.txt`, in your plans folder, and the assistant stops offering to
+write one. Delete that file to be offered again. It holds no plan, repo or person. `--decline`
+can't be given with `--init`.
 
 ## What you get
 
@@ -281,7 +310,7 @@ commit, and ordered change sets instead of PRs. The spec says so at the top.
 | `gandalf submit <stage> FILE` | Validates and stores a stage's output, your answers or your approval |
 | `gandalf render` | Writes the spec once every stage is complete and every check passes. `--split` adds one file per PR |
 | `gandalf models` | Shows which model runs each stage of a plan. `--set` changes one |
-| `gandalf config` | Shows the settings a new plan would get. `--init` writes a starter file |
+| `gandalf config` | Shows the settings a new plan would get. `--init` writes a starter file, `--brief` prints one line, `--decline` records that you don't want a settings file |
 | `gandalf repair` | Repairs the unbuilt part of a plan after a mismatch report |
 | `gandalf deliver E-n` | Records what another team built for an external dependency |
 | `gandalf monitor ...` | `on`, `off`, `check`, `prompt`, `submit`, `approve`, `reject`, `history` |
