@@ -130,6 +130,15 @@ class PlanState:
     def status(self, name: str) -> str:
         return self.meta["stages"][name]["status"]
 
+    @property
+    def review_in_place(self) -> bool:
+        """Whether PR monitoring has asked for a re-review that isn't finished: meta holds
+        'review_in_place': True from request_review until every review it re-runs is done, or until the
+        approved checkpoint is archived because the design went back. While it holds, every store of
+        such a review keeps the checkpoint, breakdown and sequence, sends the sequence back to place the
+        review's fixes, and archives only the boundary check."""
+        return bool(self.meta.get("review_in_place"))
+
     def _set_status(self, name: str, status: str, **extra) -> None:
         self.meta["stages"][name] = {"status": status, **extra}
 
@@ -163,6 +172,8 @@ class PlanState:
             self._archive(later, reason)
             self._set_status(later, "missing")
             self._withdraw_open_items(later)
+        if "approval" in STAGES[start:]:
+            self.meta.pop("review_in_place", None)
 
     def _withdraw_open_items(self, stage: str) -> None:
         """Open items raised by an output that has been replaced no longer apply."""
@@ -171,6 +182,18 @@ class PlanState:
                 q["status"] = "withdrawn"
         for p in self.answers["pauses"].values():
             if p["stage"] == stage and p["status"] == "open":
+                p["status"] = "withdrawn"
+
+    def _withdraw_replaced_review(self, stage: str) -> None:
+        """A review that is being replaced leaves nothing for the new pass to inherit: its open items,
+        its questions marked 'don't know' and its route pauses decided but not yet applied all go."""
+        self._withdraw_open_items(stage)
+        for q in self.answers["questions"].values():
+            if q["stage"] == stage and q["status"] == "unknown":
+                q["status"] = "withdrawn"
+        for p in self.answers["pauses"].values():
+            if (p["stage"] == stage and p["kind"] == "route" and p["status"] == "resolved"
+                    and not p.get("applied")):
                 p["status"] = "withdrawn"
 
     def previous_output(self, name: str) -> dict | None:
@@ -209,6 +232,22 @@ class PlanState:
         self.meta["review_in_place"] = True
         self.save()
 
+    def _in_place_steps(self, review: str) -> None:
+        """The fixes of a re-review are placed again; merged PRs stay frozen."""
+        self.answers["guidance"].append({
+            "stage": "sequence", "from": f"{review} re-review",
+            "text": f"The {review} review ran again: build each of its fixes into a PR (`{review}`).",
+            "at": now()})
+        self._set_status("sequence", "needs_rerun", reason=f"{review} review ran again")
+        self._archive("boundary", f"{review} review ran again")
+        self._set_status("boundary", "missing")
+
+    def _finish_in_place(self) -> None:
+        """End the re-review's mark once the security review is done (the privacy review joins the
+        condition for plans that have it). Does nothing while the mark is absent."""
+        if self.review_in_place and self.status("security") == "done":
+            self.meta.pop("review_in_place", None)
+
     def store_stage(self, name: str, data: dict) -> None:
         """Store a validated stage output, archiving it and later stages first."""
         in_place = name == "security" and self.meta.pop("review_in_place", False)
@@ -233,14 +272,7 @@ class PlanState:
             if changes:
                 self._route("security", changes)
             elif in_place:
-                # the fixes of a re-review are placed again; merged PRs stay frozen
-                self.answers["guidance"].append({
-                    "stage": "sequence", "from": "security re-review",
-                    "text": "The security review ran again: build each of its fixes into a PR (`security`).",
-                    "at": now()})
-                self._set_status("sequence", "needs_rerun", reason="security review ran again")
-                self._archive("boundary", "security review ran again")
-                self._set_status("boundary", "missing")
+                self._in_place_steps("security")
         if name == "boundary" and data["findings"]:
             self._route("boundary", data["findings"])
         self.save()
@@ -350,6 +382,8 @@ class PlanState:
             self._archive(later, reason)
             self._set_status(later, "missing")
             self._withdraw_open_items(later)
+        if "approval" in STAGES[idx + 1:]:
+            self.meta.pop("review_in_place", None)
         self._set_status(name, "needs_rerun", reason=reason)
 
     def _new_id(self, kind: str) -> str:
