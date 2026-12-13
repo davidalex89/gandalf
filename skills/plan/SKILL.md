@@ -37,6 +37,32 @@ The target repo is the current working directory. If the request is a path to an
 existing file, use `--feature <path>`; otherwise pass the text with `--feature-text`.
 Add `--supporting <files...>` for any supporting files named.
 
+If the request says this plan should get a privacy review, add `--privacy-review` to both
+`gandalf config --brief` and `gandalf scan` below. If it says the plan should not get one,
+add `--no-privacy-review` to both. Leave that instruction out of the feature text, the same
+way you keep file paths and supporting files out of it. If the request doesn't say, or it's
+unclear, add neither flag. Don't add either flag when resuming a plan unless the designer
+asks: a plan keeps the choice it was created with, and a flag that disagrees is refused.
+
+Before the scan, run `gandalf config --brief`. It prints one line: whether a new plan would
+get the privacy review and where that comes from, the model for each stage, and the
+settings file or that there is none.
+
+If the line says there is no settings file yet ("none yet"), ask one question before the
+scan, and wait for the answer: whether the designer wants to review the default settings.
+On yes, show the output of `gandalf config` and offer to write a settings file. If they
+agree, run `gandalf config --init` (add `--privacy-review` if they want the privacy review
+on for all their plans) and run `gandalf config --brief` again. If they say no to either
+question, run `gandalf config --decline`, tell them the line it prints, and run
+`gandalf config --brief` again. If `gandalf config --decline` fails, tell the designer what
+it printed and carry on with the plan. Never ask when the line names a settings file or
+says the designer chose to have none.
+
+Show the designer the line, then this sentence: "To change the review for this plan, say
+so in the request. To change it for all plans, use the settings file named in the line. To
+change this plan's models, use `gandalf models --out PLAN --set`." Don't wait for an
+answer; run `gandalf scan` straight away.
+
 ```bash
 gandalf scan --repo . --feature-text "<the feature description>"
 ```
@@ -60,7 +86,8 @@ action. Then:
 
 **A stage prompt** (`# Stage: ...`):
 1. Hand the full prompt text, unchanged, to a **new** `gandalf:stage-planner` subagent.
-   For the security and boundary stages, use `gandalf:security-reviewer` instead. Start
+   For the security and boundary stages, use `gandalf:security-reviewer` instead, and for
+   the privacy stage, `gandalf:privacy-reviewer`. Start
    it on the model GANDALF names for the stage: `gandalf prompt` prints
    `Run the <stage> stage on <model>.` alongside the prompt (that line is not part of the
    prompt). If you can't choose a subagent's model, run it on the default and carry on. Never produce a stage yourself, and never add context of
@@ -111,7 +138,9 @@ summarise the design for the designer in plain language: what's being built, the
 limitations, anything needed from other teams (who owns it and what's still open), what
 the security review asked for (fixes that will be built in, limitations and accepted
 risks), the assumptions made for them, the decisions (by their summaries) and what each
-rests on. Point them to the file. Ask whether to approve it or what to change. Write `{"approved": true, "notes": ""}`
+rests on. Only when this plan has the privacy review, also say what the privacy review asked
+for (fixes that will be built in, fixes handed to other teams, fixes decided against) and
+what personal data the design lists. Point them to the file. Ask whether to approve it or what to change. Write `{"approved": true, "notes": ""}`
 or `{"approved": false, "notes": "<what to change>"}` to `PLAN/.state/inbox/approval.json`.
 
 **Verification**: if a stage asks for it, `gandalf prompt <stage> --out "PLAN"` runs the
@@ -133,6 +162,9 @@ nothing is waiting on them**, or exactly what still is. Then:
 - the security review's outcome in plain words: required fixes are already written into
   the PR sections; "Consider" notes are optional suggestions for the builder, not questions
   for the designer. Anything the designer must decide was already asked as a question;
+- only when this plan has the privacy review: its outcome in plain words, the fixes built
+  into the PR sections, the fixes handed to other teams, anything the designer decided
+  against, and the personal data list, which is also written to `PLAN/data-inventory.json`;
 - anything under "Needed from other teams": each request in `PLAN/requests/` should go
   to the owning team now, and when it's built they record it with
   `gandalf deliver E-n --out "PLAN" --details <file>` (add `--as-requested` if it

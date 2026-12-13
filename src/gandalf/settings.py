@@ -71,6 +71,14 @@ decompose = "standard"
 sequence = "fast"
 boundary = "strong"
 monitor = "standard"
+# The privacy review is optional: only plans that have it use this line.
+privacy = "strong"
+
+[review]
+# The default for new plans: true gives each new plan the privacy review. A plan keeps the
+# choice it was created with. `gandalf scan --privacy-review` or `--no-privacy-review`
+# overrides this for one new plan.
+privacy = false
 
 [retry]
 # After this many rejections in a row, a stage's next attempt runs one tier up
@@ -84,6 +92,13 @@ escalate_after = 2
 """
 
 
+# Written by ``gandalf config --decline``, so the assistant doesn't offer a settings file again.
+DECLINED_NOTE = "settings-offer-declined.txt"
+DECLINED_TEXT = (
+    "You told GANDALF you don't want a settings file, so the assistant won't offer to write one again.\n"
+    "Delete this file and it will offer again. `gandalf config --init` writes a settings file whenever you want one.\n")
+
+
 class SettingsError(ValueError):
     pass
 
@@ -91,6 +106,26 @@ class SettingsError(ValueError):
 def config_path() -> Path:
     env = os.environ.get("GANDALF_CONFIG")
     return Path(env).expanduser() if env else plans_home() / "config.toml"
+
+
+def declined_path() -> Path:
+    """The note that the designer said no to a settings file, in the plans folder."""
+    return plans_home() / DECLINED_NOTE
+
+
+def offer_declined() -> bool:
+    """Whether the note exists; deleting it brings the offer back."""
+    return declined_path().is_file()
+
+
+def record_declined() -> Path:
+    """Write the note unless it exists, and return its path. The text is fixed: it says what the
+    note is and that deleting it brings the offer back."""
+    path = declined_path()
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(DECLINED_TEXT)
+    return path
 
 
 def stages_for(privacy_review: bool) -> tuple[str, ...]:
@@ -115,19 +150,22 @@ def _check(layer: str, tiers: dict, stages: dict, stage_names: tuple[str, ...] =
 
 
 def load_user() -> dict:
-    """The user's file as {"tiers": {...}, "stages": {...}, "run": {...}}; empty when absent."""
+    """The user's file as {"tiers": {...}, "stages": {...}, "run": {...}, "retry": {...}, "review": {...}};
+    empty sections when absent. [review] only takes privacy, true or false."""
     path = config_path()
     if not path.is_file():
-        return {"tiers": {}, "stages": {}, "run": {}, "retry": {}}
+        return {"tiers": {}, "stages": {}, "run": {}, "retry": {}, "review": {}}
     try:
         data = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as exc:
         raise SettingsError(f"{path}: not valid TOML ({exc})") from None
-    unknown = set(data) - {"tiers", "stages", "run", "retry"}
+    unknown = set(data) - {"tiers", "stages", "run", "retry", "review"}
     if unknown:
         raise SettingsError(f"{path}: unknown section(s) {', '.join(sorted(unknown))} "
-                            "(sections are tiers, stages, retry, run)")
-    out = {k: dict(data.get(k) or {}) for k in ("tiers", "stages", "run", "retry")}
+                            "(sections are tiers, stages, retry, review, run)")
+    if not isinstance(data.get("review", {}), dict):
+        raise SettingsError(f"{path}: [review] must be a section holding privacy = true or false")
+    out = {k: dict(data.get(k) or {}) for k in ("tiers", "stages", "run", "retry", "review")}
     _check(str(path), out["tiers"], out["stages"])
     if set(out["run"]) - {"model_cmd"}:
         raise SettingsError(f"{path}: [run] only takes model_cmd")
@@ -135,7 +173,27 @@ def load_user() -> dict:
         raise SettingsError(f"{path}: [retry] only takes escalate_after")
     if "escalate_after" in out["retry"]:
         _check_escalate(str(path), out["retry"]["escalate_after"])
+    if set(out["review"]) - {"privacy"}:
+        raise SettingsError(f"{path}: [review] only takes privacy")
+    if "privacy" in out["review"] and not isinstance(out["review"]["privacy"], bool):
+        raise SettingsError(f"{path}: [review] privacy must be true or false")
     return out
+
+
+def privacy_default(user: dict) -> bool:
+    """Whether a new plan gets the privacy review when no flag says otherwise."""
+    return (user.get("review") or {}).get("privacy", DEFAULT_PRIVACY_REVIEW)
+
+
+def privacy_choice(user: dict, flag: bool | None) -> tuple[bool, str]:
+    """Whether a new plan gets the privacy review, and where that comes from: the flag when one is
+    given ("command line"), else [review] privacy in the user's file ("config"), else off ("default")."""
+    if flag is not None:
+        return flag, "command line"
+    review = user.get("review") or {}
+    if "privacy" in review:
+        return review["privacy"], "config"
+    return DEFAULT_PRIVACY_REVIEW, "default"
 
 
 def _check_escalate(layer: str, value) -> None:
@@ -234,6 +292,22 @@ def command_for(template: str, model: str) -> str:
     """``claude -p --model {model}`` with the stage's model in place; a command without
     ``{model}`` is used as it is, for every stage."""
     return template.replace("{model}", model) if "{model}" in template else template
+
+
+def brief(settings: dict, privacy_review: bool, privacy_source: str) -> str:
+    """One line for people: the privacy review choice and where it comes from, then each model with
+    the stages that run on it. The privacy stage is named only when the review is on."""
+    where = {"default": "by default", "config": "from your settings file",
+             "command line": "from the command line"}.get(privacy_source, privacy_source)
+    groups: dict[str, list[str]] = {}
+    rank: dict[str, int] = {}
+    for stage in stages_for(privacy_review):
+        model, tier = model_for(settings, stage)
+        groups.setdefault(model, []).append(stage)
+        rank[model] = min(rank.get(model, 3), TIERS.index(tier) if tier else 3)
+    parts = [f"{model} for {', '.join(stages)}"
+             for model, stages in sorted(groups.items(), key=lambda g: rank[g[0]])]
+    return "; ".join([f"privacy review {'on' if privacy_review else 'off'} ({where})", *parts])
 
 
 def table(settings: dict) -> list[str]:
