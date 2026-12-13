@@ -407,8 +407,10 @@ class Graph:
         return {t for (path, c), ms in self.methods.items() if c == cls for t in ms if self.defs[t]["name"] == name}
 
     def walk(self, start: set[str], graph: dict[str, set[str]], depth: int = MAX_DEPTH) -> dict[str, list[str]]:
-        seen = {s: [s] for s in start}
-        queue = deque((s, 0) for s in start)
+        # in name order, so two starts that reach the same function always record the same path
+        first = sorted(start)
+        seen = {s: [s] for s in first}
+        queue = deque((s, 0) for s in first)
         while queue:
             node, k = queue.popleft()
             if k == depth:
@@ -442,7 +444,7 @@ def anchors_for(graph: Graph, citations, labels: dict[str, dict] | None = None) 
             d = graph.enclosing(path, ln)
             if d:
                 hit.add(d)
-        for d in hit:
+        for d in sorted(hit):
             found[d]["sources"].add("review")
             found[d]["cited"].add(label)
     for did, d in graph.defs.items():
