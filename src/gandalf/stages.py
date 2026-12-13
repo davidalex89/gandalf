@@ -8,7 +8,7 @@ without importing the command line, which itself imports the adapter.
 from __future__ import annotations
 
 from gandalf import settings
-from gandalf.state import MODEL_STAGES, PlanState
+from gandalf.state import MODEL_STAGES, PRIVACY_OFF, PlanState
 
 
 def stage_model(plan: PlanState, stage: str) -> tuple[str, str]:
@@ -23,7 +23,7 @@ def stage_model(plan: PlanState, stage: str) -> tuple[str, str]:
 def escalation_note(plan: PlanState, stage: str) -> str:
     """After a rejection: when the next attempt moves up a tier, say so and how to start it.
     A stronger model starts clean rather than inheriting a weaker one's attempt."""
-    if stage not in MODEL_STAGES:
+    if stage not in MODEL_STAGES or stage not in plan.active_stages():
         return ""
     failed = plan.log_entries()[-1].get("model")
     model, moved = stage_model(plan, stage)
@@ -106,6 +106,8 @@ def submit(plan: PlanState, stage: str, data: dict, via: str = "cli", model: str
     from gandalf.schemas import DESIGN_PATCH, normalise
     from gandalf.validate import validate_stage
 
+    if stage == "privacy" and not plan.privacy_review:
+        return [PRIVACY_OFF]
     if stage in MODEL_STAGES:
         # the model the settings gave this attempt, unless the caller says otherwise
         model = model or stage_model(plan, stage)[0]

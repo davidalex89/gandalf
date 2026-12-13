@@ -12,7 +12,7 @@ from gandalf import __version__, settings
 from gandalf.repo import GuardError, default_plan_dir, guard_plan_dir, identify, is_inside
 from gandalf.scan import scan_repo
 from gandalf.settings import SettingsError
-from gandalf.state import MODEL_STAGES, OldPlanError, PlanExistsError, PlanState
+from gandalf.state import MODEL_STAGES, PRIVACY_OFF, OldPlanError, PlanExistsError, PlanState
 from gandalf.stages import describe_next, escalation_note, stage_model, submit
 
 
@@ -93,11 +93,12 @@ def cmd_models(args) -> int:
     plan = plan_from_args(args)
     current = settings.for_plan(plan)
     if args.set or args.tier or args.escalate_after is not None:
-        flags = settings.parse_flags(args.set, args.tier, args.escalate_after)
-        settings.save_for_plan(plan, settings.resolve(("plan", current), ("command line", flags)))
+        flags = settings.parse_flags(args.set, args.tier, args.escalate_after, plan.privacy_review)
+        settings.save_for_plan(plan, settings.resolve(("plan", current), ("command line", flags),
+                                                      privacy_review=plan.privacy_review))
         current = settings.for_plan(plan)
     if args.json:
-        _out(json.dumps({s: settings.model_for(current, s)[0] for s in settings.STAGES}, indent=2))
+        _out(json.dumps({s: settings.model_for(current, s)[0] for s in settings.stages_for(plan.privacy_review)}, indent=2))
         return 0
     _out(f"Models for {plan.plan_dir}:")
     for line in settings.table(current):
@@ -169,8 +170,11 @@ def cmd_prompt(args) -> int:
     if stage not in MODEL_STAGES:
         _err(f"no prompt for {stage!r}; stages are: {', '.join(MODEL_STAGES)}")
         return 2
-    from gandalf.state import STAGES
-    missing = [s for s in STAGES[:STAGES.index(stage)] if plan.status(s) != "done"]
+    if stage == "privacy" and not plan.privacy_review:
+        _err(PRIVACY_OFF)
+        return 2
+    stages = plan.active_stages()
+    missing = [s for s in stages[:stages.index(stage)] if plan.status(s) != "done"]
     if missing:                          # a clear answer, not an internal error
         _err(f"the {stage} prompt needs the {missing[0]} stage first: it isn't complete yet.")
         _out(describe_next(plan))

@@ -222,7 +222,7 @@ def model_for_attempt(settings: dict, stage: str, rejections: int) -> tuple[str,
 def for_plan(plan) -> dict:
     """A plan's saved settings; a plan scanned before 1.1 gets the defaults."""
     saved = plan.meta.get("models")
-    return saved if saved else resolve()
+    return saved if saved else resolve(privacy_review=plan.privacy_review)
 
 
 def save_for_plan(plan, settings: dict) -> None:

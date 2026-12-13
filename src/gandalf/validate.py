@@ -13,7 +13,7 @@ from pathlib import Path
 from gandalf import checks, secrets
 from gandalf.schema import check
 from gandalf.schemas import CLIENT_FIELDS, INFRA_FIELDS, STAGE_SCHEMAS
-from gandalf.state import STAGES, PlanState
+from gandalf.state import PlanState
 
 # an import line in Python, JavaScript/TypeScript or Go: not part of a contract's surface
 IMPORT_LINE = re.compile(r"""\s*(import\s+[\w{*(\"']|from\s+[\w.]+\s+import\s)""")
@@ -114,8 +114,8 @@ def validate_stage(plan: PlanState, stage: str, data: dict) -> checks.Report:
 
 
 def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Report) -> None:
-    idx = STAGES.index(stage)
-    order = _require(plan, *STAGES[:idx])
+    stages = plan.active_stages()
+    order = _require(plan, *stages[:stages.index(stage)])
     if order:
         report.errors += order
         return
