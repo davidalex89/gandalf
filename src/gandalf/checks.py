@@ -379,7 +379,7 @@ def secret_scanner(scan: dict, context: dict | None) -> str | None:
 def check_plan(*, intent: dict, design: dict, decompose: dict, sequence: dict,
                scan: dict, context: dict | None, repo: RepoView,
                security: dict | None = None, frozen: set[str] = frozenset(),
-               previous_sequence: dict | None = None) -> tuple[Report, dict]:
+               previous_sequence: dict | None = None, privacy: dict | None = None) -> tuple[Report, dict]:
     """Run every cross-stage check. Returns the report and the derived data (order,
     waves, lanes, needed-by, tags, bands) that rendering uses."""
     report = Report()
@@ -662,7 +662,7 @@ def check_plan(*, intent: dict, design: dict, decompose: dict, sequence: dict,
     tags, fs = forward_state(prs, order, repo, frozen)
     report.extend(fs)
     report.extend(check_coverage(intent, design, decompose, sequence, security,
-                                 previous_sequence=previous_sequence))
+                                 previous_sequence=previous_sequence, privacy=privacy))
 
     derived = {
         "order": order,
@@ -703,7 +703,8 @@ def check_external_order(design: dict, sequence: dict) -> Report:
 
 
 def check_coverage(intent: dict, design: dict, decompose: dict, sequence: dict,
-                   security: dict | None, previous_sequence: dict | None = None) -> Report:
+                   security: dict | None, previous_sequence: dict | None = None,
+                   privacy: dict | None = None) -> Report:
     """Two-way coverage (R-01)."""
     report = Report()
     known = {o["id"] for o in intent["outcomes"]} | {b["id"] for b in intent["behaviours"]} \
@@ -730,6 +731,8 @@ def check_coverage(intent: dict, design: dict, decompose: dict, sequence: dict,
 
     if security:
         report.extend(check_placement(security, sequence, design, previous=previous_sequence))
+    if privacy:
+        report.extend(check_placement(privacy, sequence, design, previous=previous_sequence, key="privacy"))
     return report
 
 
@@ -742,24 +745,26 @@ def placed_findings(security: dict) -> list[dict]:
             and not f.get("design_change") and not f.get("external")]
 
 
-def check_placement(security: dict, sequence: dict, design: dict, previous: dict | None = None) -> Report:
-    """Every fix the security review asks for is built into exactly one PR, and a
-    replan keeps each fix in the PR that held it before, unless that PR is gone."""
+def check_placement(security: dict, sequence: dict, design: dict, previous: dict | None = None,
+                    key: str = "security") -> Report:
+    """Every fix the security review (or, with key 'privacy', the privacy review) asks for is
+    built into exactly one PR, and a replan keeps each fix in the PR that held it before,
+    unless that PR is gone."""
     report = Report()
     findings = {f["id"]: f for f in security["findings"]}
     to_place = {f["id"] for f in placed_findings(security)}
     where: dict[str, list[str]] = {}
     for pr in sequence["prs"]:
-        for sid in pr.get("security") or []:
+        for sid in pr.get(key) or []:
             if sid not in findings:
-                report.errors.append(f"{pr['id']}: security lists {sid}, which the security review doesn't have")
+                report.errors.append(f"{pr['id']}: {key} lists {sid}, which the {key} review doesn't have")
             elif sid not in to_place:
-                report.errors.append(f"{pr['id']}: security lists {sid}, which has no fix for a PR to build in")
+                report.errors.append(f"{pr['id']}: {key} lists {sid}, which has no fix for a PR to build in")
             where.setdefault(sid, []).append(pr["id"])
     if previous:
         kept = {pr["id"] for pr in sequence["prs"]}
         for old in previous["prs"]:
-            for sid in old.get("security") or []:
+            for sid in old.get(key) or []:
                 if sid in to_place and old["id"] in kept and old["id"] not in where.get(sid, []):
                     report.errors.append(
                         f"{old['id']}: the previous sequence built {sid} into it and this one moves it to "
@@ -769,21 +774,21 @@ def check_placement(security: dict, sequence: dict, design: dict, previous: dict
     for sid in sorted(to_place):
         prs = where.get(sid, [])
         if not prs:
-            report.errors.append(f"coverage: security finding {sid} isn't built into any PR: list it under the "
-                                 "`security` of the PR that builds what it protects, with the fix in its changes")
+            report.errors.append(f"coverage: {key} finding {sid} isn't built into any PR: list it under the "
+                                 f"`{key}` of the PR that builds what it protects, with the fix in its changes")
         elif len(prs) > 1:
-            report.errors.append(f"coverage: security finding {sid} is listed by {', '.join(prs)}: one PR builds each fix")
+            report.errors.append(f"coverage: {key} finding {sid} is listed by {', '.join(prs)}: one PR builds each fix")
     externals = {e["id"] for e in design.get("external") or []}
     for f in security["findings"]:
         if f.get("external") and f["external"] not in externals:
-            report.errors.append(f"security: {f['id']} puts its fix in unknown {f['external']}")
+            report.errors.append(f"{key}: {f['id']} puts its fix in unknown {f['external']}")
     return report
 
 
-def with_placement(security: dict, sequence: dict) -> dict:
+def with_placement(security: dict, sequence: dict, key: str = "security") -> dict:
     """The review with each fix's PR (or external request) filled in as ``target_pr``,
     for rendering and checks that read where a fix landed."""
-    placed = {sid: pr["id"] for pr in sequence["prs"] for sid in pr.get("security") or []}
+    placed = {sid: pr["id"] for pr in sequence["prs"] for sid in pr.get(key) or []}
     review = copy.deepcopy(security)
     for f in review["findings"]:
         target = f.get("external") or placed.get(f["id"])
@@ -795,7 +800,7 @@ def with_placement(security: dict, sequence: dict) -> dict:
 SETTLED_RESPONSES = ("accept", "limitation", "transfer")
 
 
-def settled(intent: dict, design: dict, reviews: list[dict]) -> list[dict]:
+def settled(intent: dict, design: dict, reviews: list[dict], label: str = "security") -> list[dict]:
     """What the security and boundary reviewers are shown as already settled:
     the designer's accepted decisions, the assumptions they approved, known limitations, the
     brief's own decisions, and what earlier reviews accepted. A finding may re-open one by its ``ref``, saying what's new."""
@@ -811,40 +816,62 @@ def settled(intent: dict, design: dict, reviews: list[dict]) -> list[dict]:
     items += [{"ref": item.get("ref") or item["text"], "what": item["text"],
                "settled_by": f"decision in the brief ({item.get('source', 'designer')})"}
               for item in intent.get("decisions") or []]
+    prefix = "review" if label == "security" else f"{label} review"
     for n, review in enumerate(reviews, 1):
-        items += [{"ref": f"review {n} {f['id']}", "what": f"{f['summary']} ({f.get('reason', '')})",
-                   "settled_by": f"earlier security review: {f['response']}"}
+        items += [{"ref": f"{prefix} {n} {f['id']}", "what": f"{f['summary']} ({f.get('reason', '')})",
+                   "settled_by": f"earlier {label} review: {f['response']}"}
                   for f in review.get("findings", []) if f["response"] in SETTLED_RESPONSES]
     return items
 
 
-def earlier_requirements(reviews: list[dict]) -> list[dict]:
+def earlier_requirements(reviews: list[dict], label: str = "security") -> list[dict]:
     """What the latest earlier review required of PRs (fixes and "Consider" notes). A new
     review keeps each one or drops it with a reason, so none disappears silently."""
     if not reviews:
         return []
     n = len(reviews)
-    return [{"ref": f"review {n} {f['id']}", "summary": f["summary"], "severity": f["severity"],
+    prefix = "review" if label == "security" else f"{label} review"
+    return [{"ref": f"{prefix} {n} {f['id']}", "summary": f["summary"], "severity": f["severity"],
              "requirement": f["requirement"]}
             for f in reviews[-1].get("findings", []) if f.get("requirement") and not f.get("design_change")]
 
 
-def check_carried(security: dict, earlier: list[dict]) -> Report:
+def check_carried(security: dict, earlier: list[dict], label: str = "security") -> Report:
     report = Report()
     refs = {r["ref"] for r in earlier}
     kept = [f["keeps"] for f in security["findings"] if f.get("keeps")]
     dropped = [d["ref"] for d in security.get("dropped") or []]
     for ref in kept + dropped:
         if ref not in refs:
-            report.errors.append(f"security: {ref!r} isn't a requirement from the earlier review: copy its ref exactly")
+            report.errors.append(f"{label}: {ref!r} isn't a requirement from the earlier review: copy its ref exactly")
     for f in security["findings"]:
         if f.get("keeps") and not f.get("requirement"):
-            report.errors.append(f"security: {f['id']} keeps {f['keeps']}, so give its requirement; if it has grown "
+            report.errors.append(f"{label}: {f['id']} keeps {f['keeps']}, so give its requirement; if it has grown "
                                  "into a design change, drop `keeps`, use `reopens`, and list the earlier finding under `dropped`")
     for ref in sorted(refs - set(kept) - set(dropped)):
-        report.errors.append(f"security: earlier requirement {ref} is neither kept nor dropped: restate it as a "
+        report.errors.append(f"{label}: earlier requirement {ref} is neither kept nor dropped: restate it as a "
                              "finding with keeps, or add it to dropped with the reason")
     return report
+
+
+def without_decided(security: dict, privacy: dict | None, reviews: int) -> dict:
+    """The current (reviews-th) security review without the fixes the designer decided
+    against; the same object when nothing is dropped. The stored review is never edited."""
+    lost = {d["ref"].split()[-1] for d in (privacy or {}).get("decided_against") or []
+            if d["review"] == "security" and d["ref"].startswith(f"review {reviews} ")}
+    if not any(f["id"] in lost for f in security["findings"]):
+        return security
+    review = copy.deepcopy(security)
+    review["findings"] = [f for f in review["findings"] if f["id"] not in lost]
+    return review
+
+
+def decided_settled(privacy: dict | None) -> list[dict]:
+    """The fixes the designer decided against, in the shape settled() returns, so later
+    reviews treat them as settled."""
+    return [{"ref": d["ref"], "what": f"{d['summary']} (decided against: {d['won']}; {d['reason']})",
+             "settled_by": f"decided against by the designer ({d['review']} review, {d['question']})"}
+            for d in (privacy or {}).get("decided_against") or []]
 
 
 def applied_findings(security: dict) -> list[dict]:
