@@ -619,12 +619,13 @@ class Planner:
                      "and make sure it runs before anything reads the change.")]
         out.append("")
 
-        out += ["## 11. Security", ""]
+        out += ["## 11. Security and privacy" if self.privacy is not None else "## 11. Security", ""]
         reqs = self.security_by_pr.get(pid, [])
         considers = self.consider_by_pr.get(pid, [])
         out.append(_bullets([f"**{f['id']}** ({f['severity']}): {f['requirement']} — {f['citation']}" for f in reqs]
                             + [f"**Consider ({f['id']}, low, not required):** {f['requirement']} — {f['citation']}"
-                               for f in considers]))
+                               for f in considers]
+                            + (self.privacy_fix_lines(pid, True) if self.privacy is not None else [])))
         out.append("")
 
         out += ["## 12. Done when", ""]
@@ -772,7 +773,10 @@ class Planner:
             out.append("None.")
         out += ["", "## Security requirements", "",
                 _bullets([f"**{f['id']}** ({f['severity']}): {f['requirement']} ({f['citation']})" for f in reqs]),
-                "", "## Open questions for you", "",
+                ""]
+        if self.privacy is not None:
+            out += ["## Privacy requirements", "", _bullets(self.privacy_requirements(eid)), ""]
+        out += ["## Open questions for you", "",
                 "Your answers may change the plan, so send them back with the details below.", "",
                 _bullets(e["open_questions"]), "",
                 "## How to confirm it's ready", "", e["ready_when"], "",
@@ -817,7 +821,10 @@ class Planner:
         out += ["## Security requirements", "",
                 _bullets([f"**{f['id']}** ({f['severity']}): {f['requirement']}"
                           + (f" ({f['citation']})" if f.get("citation") else "") for f in reqs]),
-                "", "## Open questions for you", "", _bullets(e["open_questions"]), ""]
+                ""]
+        if self.privacy is not None:
+            out += ["## Privacy requirements", "", _bullets(self.privacy_requirements(eid)), ""]
+        out += ["## Open questions for you", "", _bullets(e["open_questions"]), ""]
         return "\n".join(out)
 
     def change_lines(self) -> list[str]:
@@ -1194,6 +1201,28 @@ class Planner:
         out.append("")
         return out
 
+    def privacy_fix_lines(self, pid: str, spec: bool) -> list[str]:
+        """The privacy requirements, 'Consider' notes and decided-against notes for one PR, in the voice of
+        the security lines beside them. spec=True writes the split PR spec's style, False the section's."""
+        def cite(f):
+            return f" — {f['citation']}" if f.get("citation") else ""
+        reqs = self.privacy_by_pr.get(pid, [])
+        considers = self.privacy_consider_by_pr.get(pid, [])
+        built = {f["id"] for f in self.security_by_pr.get(pid, []) + reqs}
+        decided = [d for d in self.privacy.get("decided_against") or [] if d.get("winner") in built]
+        out = [f"**{f['id']}** ({f['severity']}): {f['requirement']}{cite(f)}" for f in reqs]
+        out += [(f"**Consider ({f['id']}, low, not required):** " if spec else f"Consider ({f['id']}, low, not required): ")
+                + f"{f['requirement']}{cite(f)}" for f in considers]
+        out += [(f"**Decided against ({d['ref']}):** " if spec else f"Decided against ({d['ref']}): ")
+                + f"{d['summary']}. This PR builds {d['winner']} instead: {d['won']}. "
+                  f"Your reason ({d['question']}): {d['reason']}" for d in decided]
+        return out
+
+    def privacy_requirements(self, eid: str) -> list[str]:
+        """The privacy fixes aimed at another team's request or handoff."""
+        return [f"**{f['id']}** ({f['severity']}): {f['requirement']}" + (f" ({f['citation']})" if f.get("citation") else "")
+                for f in self.privacy_by_pr.get(eid, []) + self.privacy_consider_by_pr.get(eid, [])]
+
     def decided_against_lines(self) -> list[str]:
         """Every fix the designer decided against: which review asked for it, what won and why."""
         out = ["### Decided against", ""]
@@ -1402,14 +1431,17 @@ class Planner:
 
         reqs = self.security_by_pr.get(pid, [])
         considers = self.consider_by_pr.get(pid, [])
-        if reqs or considers:
-            out += ["**Security.**", ""]
+        on = self.privacy is not None
+        privacy_lines = self.privacy_fix_lines(pid, False) if on else []
+        heading = "**Security and privacy.**" if on else "**Security.**"
+        if reqs or considers or privacy_lines:
+            out += [heading, ""]
             out.append(_bullets([f"**{f['id']}** ({f['severity']}): {f['requirement']} — {f['citation']}" for f in reqs]
                                 + [f"Consider ({f['id']}, low, not required): {f['requirement']} — {f['citation']}"
-                                   for f in considers]))
+                                   for f in considers] + privacy_lines))
             out.append("")
         else:
-            out += ["**Security.** None.", ""]
+            out += [f"{heading} None.", ""]
 
         out += ["**Done when.**", ""]
         for d in pr["done_when"]:
