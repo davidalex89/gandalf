@@ -231,6 +231,11 @@ class PlanState:
         current = self.stage("security")
         return [h["data"] for h in self.history("security")] + ([current] if current else [])
 
+    def privacy_reviews(self) -> list[dict]:
+        """Every privacy review so far, oldest first, the stored one last."""
+        current = self.stage("privacy")
+        return [h["data"] for h in self.history("privacy")] + ([current] if current else [])
+
     def boundary_checks(self) -> list[dict]:
         """Every boundary check so far, oldest first, the stored one last."""
         current = self.stage("boundary")
@@ -238,11 +243,14 @@ class PlanState:
 
     # --- stage submission -----------------------------------------------------------
     def request_review(self, reason: str) -> None:
-        """Ask for a fresh security review of an in-flight plan (PR monitoring)
-        without discarding the checkpoint, breakdown or sequence: merged PRs stay as they are."""
-        self._archive("security", reason)
-        self._withdraw_replaced_review("security")
-        self._set_status("security", "needs_rerun", reason=reason)
+        """Ask for a fresh security review of an in-flight plan, and a fresh privacy review when
+        the plan has one (PR monitoring), without discarding the checkpoint, breakdown or sequence:
+        merged PRs stay as they are."""
+        reviews = ("security", "privacy") if self.privacy_review else ("security",)
+        for review in reviews:
+            self._archive(review, reason)
+            self._withdraw_replaced_review(review)
+            self._set_status(review, "needs_rerun", reason=reason)
         self.meta["review_in_place"] = True
         self.save()
 
@@ -257,18 +265,19 @@ class PlanState:
         self._set_status("boundary", "missing")
 
     def _finish_in_place(self) -> None:
-        """End the re-review's mark once the security review is done (the privacy review joins the
-        condition for plans that have it). Does nothing while the mark is absent."""
-        if self.review_in_place and self.status("security") == "done":
+        """End the re-review's mark once every review it re-runs is done: the security review, and the
+        privacy review for plans that have it. Does nothing while the mark is absent."""
+        reviews = ("security", "privacy") if self.privacy_review else ("security",)
+        if self.review_in_place and all(self.status(r) == "done" for r in reviews):
             self.meta.pop("review_in_place", None)
 
     def store_stage(self, name: str, data: dict) -> None:
         """Store a validated stage output, archiving it and later stages first."""
-        in_place = name == "security" and self.review_in_place
+        in_place = name in ("security", "privacy") and self.review_in_place
         if in_place:
-            self._archive("security", "security re-submitted")
-            self._withdraw_replaced_review("security")
-            self._set_status("security", "missing")
+            self._archive(name, f"{name} re-submitted")
+            self._withdraw_replaced_review(name)
+            self._set_status(name, "missing")
         else:
             self.invalidate_from(name, f"{name} re-submitted")
         _write(self.dir / "stages" / f"{name}.json", data)
@@ -283,23 +292,25 @@ class PlanState:
             for later in ("decompose", "sequence"):
                 self.answers["guidance"].append({"stage": later, "from": "design checkpoint (approved with notes)",
                                                  "text": data["notes"], "at": now()})
-        if name == "security":
+        if name in ("security", "privacy"):
             changes = [f for f in data["findings"] if f.get("design_change")]
             if changes:
-                self._route("security", changes)
+                self._route(name, changes)
         if name == "boundary" and data["findings"]:
             self._route("boundary", data["findings"])
         if in_place and self.review_in_place:
-            self._in_place_steps("security")
+            self._in_place_steps(name)
         if in_place:
             self._finish_in_place()
         self.save()
 
     # --- a review sends the plan back ---------------------------------
-    LOOPS = {"security": "design_from_security", "boundary": "replan_from_boundary"}
+    LOOPS = {"security": "design_from_security", "privacy": "design_from_privacy",
+             "boundary": "replan_from_boundary"}
 
     def rounds(self) -> dict[str, int]:
-        return {loop: self.meta.get("rounds", {}).get(loop, 0) for loop in self.LOOPS.values()}
+        return {loop: self.meta.get("rounds", {}).get(loop, 0) for loop in self.LOOPS.values()
+                if loop != "design_from_privacy" or self.privacy_review}
 
     def _route(self, review: str, findings: list[dict]) -> None:
         """Round one goes straight back. From round two the designer decides per finding:
@@ -311,7 +322,7 @@ class PlanState:
         if n < 2:
             self._rerun_for(review, findings, n)
             return
-        asks = "design changes" if review == "security" else "replans"
+        asks = "design changes" if review in ("security", "privacy") else "replans"
         for f in findings:
             pid = self._new_id("PA")
             self.answers["pauses"][pid] = {
@@ -326,21 +337,21 @@ class PlanState:
                                  ". rerun: do as it asks, with another review after. carry: keep the plan "
                                  "and hand the finding on as a requirement, no re-run."}],
                 "alternative": ("carry: the finding becomes a required fix a PR builds in; the design stays as it is"
-                                if review == "security" else
+                                if review in ("security", "privacy") else
                                 "carry: the gap is recorded on the PR it follows, for the builder and your review"),
             }
         self._refresh_status(review)
 
     def _rerun_for(self, review: str, findings: list[dict], n: int) -> None:
         ids = ", ".join(f["id"] for f in findings)
-        if review == "security":
+        if review in ("security", "privacy"):
             for f in findings:
                 reopened = (f"Re-opens {f['reopens']['ref']} ({f['reopens']['why_now']}): "
                             if f.get("reopens") else "")
                 self.answers["guidance"].append({
-                    "stage": "design", "from": f"security finding {f['id']}",
+                    "stage": "design", "from": f"{review} finding {f['id']}",
                     "text": reopened + f["design_change"], "at": now()})
-            self._mark_rerun("design", f"security review requires design changes: {ids} (round {n})")
+            self._mark_rerun("design", f"{review} review requires design changes: {ids} (round {n})")
             return
         # a gap between PRs is fixed by re-planning them, never by adding notes; a gap
         # only a design change closes goes back to the design and its review first
@@ -377,12 +388,12 @@ class PlanState:
             f = by_id[p["route"]["finding"]]
             if p["decision"] == "carry":
                 f["carried"] = {"round": n, "notes": p["notes"] or "", "at": now()}
-                if review == "security":
+                if review in ("security", "privacy"):
                     # the change asked for becomes the requirement a PR builds in
                     f.setdefault("requirement", "Carried by the designer without a design change: " + f["design_change"])
                     f["carried"]["design_change"] = f.pop("design_change")
                     self.answers["guidance"].append({
-                        "stage": "security", "from": f"designer (round {n})",
+                        "stage": review, "from": f"designer (round {n})",
                         "text": f"{f['id']} was carried as a requirement, not a design change; do not ask for "
                                 f"the design change again. Designer's notes: {p['notes'] or 'none'}.", "at": now()})
             else:
@@ -392,7 +403,7 @@ class PlanState:
         if rerun:
             self._rerun_for(review, rerun, n)
         else:
-            if review == "security" and self.review_in_place:
+            if review in ("security", "privacy") and self.review_in_place:
                 self._in_place_steps(review)
             self._set_status(review, "done", submitted=now())
             self._finish_in_place()
