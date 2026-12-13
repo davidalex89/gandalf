@@ -12,7 +12,7 @@ from gandalf import __version__, settings
 from gandalf.repo import GuardError, default_plan_dir, guard_plan_dir, identify, is_inside
 from gandalf.scan import scan_repo
 from gandalf.settings import SettingsError
-from gandalf.state import MODEL_STAGES, PRIVACY_OFF, OldPlanError, PlanExistsError, PlanState
+from gandalf.state import MODEL_STAGES, PRIVACY_OFF, OldPlanError, PlanExistsError, PlanState, stored_privacy_review
 from gandalf.stages import describe_next, escalation_note, stage_model, submit
 
 
@@ -50,16 +50,29 @@ def open_or_create_plan(args) -> PlanState:
     plan_dir = guard_plan_dir(plan_dir, info)
     scan = scan_repo(info)
     supporting = [Path(p) for p in getattr(args, "supporting", None) or []]
+    # a plan keeps the privacy review choice it was created with; only a new plan reads the settings file
+    flag = getattr(args, "privacy_review", None)
+    stored = stored_privacy_review(plan_dir)
+    user = None
+    if stored is None:
+        user = settings.load_user()
+        privacy_review = settings.privacy_choice(user, flag)[0]
+    elif flag is not None and flag != stored:
+        raise SettingsError(
+            f"{plan_dir} was created with the privacy review {'on' if stored else 'off'}, and a plan keeps its "
+            f"choice: leave out --{'privacy-review' if flag else 'no-privacy-review'}")
+    else:
+        privacy_review = stored
     flags = settings.parse_flags(getattr(args, "model", None), getattr(args, "tier", None),
-                                 getattr(args, "escalate_after", None))
+                                 getattr(args, "escalate_after", None), privacy_review)
     plan = PlanState.create(
         plan_dir, repo=info.to_dict(), scan=scan, feature_title=title,
         feature_text=text, supporting=supporting,
-        force_full=getattr(args, "full", False))
+        force_full=getattr(args, "full", False), privacy_review=privacy_review)
     # the plan keeps the settings it was first scanned with; a re-scan adds only new flags
     saved = plan.meta.get("models")
-    layers = [("plan", saved)] if saved else [("config", settings.load_user())]
-    settings.save_for_plan(plan, settings.resolve(*layers, ("command line", flags)))
+    layers = [("plan", saved)] if saved else [("config", user if user is not None else settings.load_user())]
+    settings.save_for_plan(plan, settings.resolve(*layers, ("command line", flags), privacy_review=privacy_review))
     return plan
 
 
@@ -109,19 +122,46 @@ def cmd_models(args) -> int:
 def cmd_config(args) -> int:
     """Show the settings a new plan would get and where each comes from, or write a starter file."""
     path = settings.config_path()
+    if args.decline and args.init:
+        raise SettingsError("--decline can't be given with --init: --init writes a settings file, "
+                            "--decline records that you don't want one")
+    if args.brief and (args.init or args.decline):
+        raise SettingsError("--brief only prints a line, so it can't be given with --init or --decline")
     if args.init:
         if path.exists():
             _err(f"{path} already exists; edit it, or delete it to start again")
             return 1
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(settings.TEMPLATE)
+        value = "true" if args.privacy_review else "false"
+        path.write_text(settings.TEMPLATE.replace("privacy = false", f"privacy = {value}"))
         _out(f"Wrote {path}.")
         return 0
-    resolved = settings.resolve(("config", settings.load_user()))
+    if args.decline:
+        try:
+            note = settings.record_declined()
+        except OSError:
+            _err(f"could not write {settings.declined_path()}")
+            return 1
+        _out(f"Noted in {note}: you won't be offered a settings file again. Delete that file to be asked again.")
+        return 0
+    user = settings.load_user()
+    choice, source = settings.privacy_choice(user, args.privacy_review)
+    resolved = settings.resolve(("config", user), privacy_review=choice)
+    if args.brief:
+        if path.exists():
+            file_part = str(path)
+        elif settings.offer_declined():
+            file_part = (f"none, as you chose (delete {settings.declined_path()} to be offered one again, "
+                         "or `gandalf config --init` writes one)")
+        else:
+            file_part = "none yet (`gandalf config --init` writes one)"
+        _out(f"A new plan would use: {settings.brief(resolved, choice, source)}. Settings file: {file_part}")
+        return 0
     if args.json:
         _out(json.dumps(resolved, indent=2))
         return 0
     _out(f"Settings file: {path}" + ("" if path.exists() else " (not created; `gandalf config --init` writes one)"))
+    _out(f"Privacy review for a new plan: {'on' if choice else 'off'} (source: {source})")
     _out("A new plan would run:")
     for line in settings.table(resolved):
         _out(line)
@@ -443,6 +483,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tier", action="append", metavar="TIER=MODEL", help="the model behind a tier; repeatable")
     s.add_argument("--escalate-after", type=int, metavar="N",
                    help="rejections in a row before a stage moves up a tier (0 turns it off)")
+    s.add_argument("--privacy-review", action=argparse.BooleanOptionalAction, default=None,
+                    help="give this new plan a privacy review, or none with --no-privacy-review "
+                         "(default: [review] privacy in the settings file); a plan keeps its choice")
     s.set_defaults(func=cmd_scan)
 
     r = sub.add_parser("run", help="plan start to finish with a model command, asking you questions here")
@@ -462,6 +505,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--budget", type=int, default=60_000, help="max characters of repo excerpts per prompt")
     r.add_argument("--retries", type=int, default=3, help="re-prompts allowed when output fails validation")
     r.add_argument("--full", action="store_true", help="always produce the full tier")
+    r.add_argument("--privacy-review", action=argparse.BooleanOptionalAction, default=None,
+                    help="give this new plan a privacy review, or none with --no-privacy-review "
+                         "(default: [review] privacy in the settings file); a plan keeps its choice")
     r.set_defaults(func=cmd_run)
 
     pr = sub.add_parser("prompt", help="print the prompt for a stage (default: the next one)")
@@ -492,6 +538,12 @@ def build_parser() -> argparse.ArgumentParser:
     cf = sub.add_parser("config", help="show the model settings a new plan would get")
     cf.add_argument("--init", action="store_true", help="write a starter settings file")
     cf.add_argument("--json", action="store_true", help="print the resolved settings as JSON")
+    cf.add_argument("--brief", action="store_true",
+                    help="print one line: the settings a new plan would get, and the settings file or that there is none")
+    cf.add_argument("--privacy-review", action=argparse.BooleanOptionalAction, default=None,
+                    help="as if a new plan were given this flag; with --init, the [review] privacy value to write")
+    cf.add_argument("--decline", action="store_true",
+                    help="note in the plans folder that you don't want a settings file, so you aren't offered one again")
     cf.set_defaults(func=cmd_config)
 
     rd = sub.add_parser("render", help="write the plan files once every stage is complete")

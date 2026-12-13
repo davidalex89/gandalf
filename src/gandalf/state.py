@@ -42,6 +42,12 @@ def _write(path: Path, data) -> None:
     tmp.replace(path)
 
 
+def stored_privacy_review(plan_dir: Path) -> bool | None:
+    """The privacy review choice of the plan already in plan_dir, or None when the folder holds no plan yet."""
+    meta = _read(Path(plan_dir) / ".state" / "meta.json")
+    return None if meta is None else bool(meta.get("privacy_review"))
+
+
 class PlanExistsError(Exception):
     """The plan folder already holds a different feature's plan."""
 
