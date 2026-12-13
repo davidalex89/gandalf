@@ -83,6 +83,26 @@ def _earlier_privacy(plan: PlanState) -> dict | None:
     return reviews[-1] if reviews else None
 
 
+def placement_reviews(plan: PlanState) -> dict:
+    """The reviews whose fixes check_plan places in PRs. With the privacy review run, the privacy
+    fixes too, and the security fixes still wanted: read from the latest privacy review, so a fix the
+    designer decided against stays out even when the security review has run again since. Otherwise
+    the security review as it is."""
+    earlier = _earlier_privacy(plan)
+    if earlier is None:
+        return {"security": plan.stage("security")}
+    return {"security": checks.without_decided(plan.stage("security"), earlier, len(plan.security_reviews())),
+            "privacy": plan.stage("privacy")}
+
+
+def privacy_lists_refused(plan: PlanState, prs: list[dict]) -> list[str]:
+    """A plan without the privacy review has no privacy fixes for a PR to list: refuse the key as an
+    unknown field, the way the schema does for any other."""
+    if plan.privacy_review:
+        return []
+    return [f"$.prs[{i}].privacy: unknown field" for i, pr in enumerate(prs) if "privacy" in pr]
+
+
 def _without_decided_refs(data: dict, lost: set[str]) -> dict:
     """The review as check_carried should see it: a fix the designer decided against needs no
     keep or drop (and may be dropped), so its drops, and the keeps rejected separately, are left out."""
@@ -375,10 +395,11 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
         result, _ = checks.check_plan(
             intent=plan.stage("intent"), design=plan.stage("design"),
             decompose=plan.stage("decompose"), sequence=data, scan=plan.scan,
-            context=plan.stage("context"), repo=repo, security=plan.stage("security"),
+            context=plan.stage("context"), repo=repo, **placement_reviews(plan),
             frozen={p["id"] for p in plan.meta.get("frozen", [])},
             previous_sequence=plan.previous_output("sequence"))
         report.extend(result)
+        report.errors += privacy_lists_refused(plan, data["prs"])
         frozen = {p["id"]: p for p in plan.meta.get("frozen", [])}
         new = {p["id"]: p for p in data["prs"]}
         for pid, old in frozen.items():

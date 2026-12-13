@@ -16,7 +16,7 @@ import re
 import subprocess
 from pathlib import Path, PurePosixPath
 
-from gandalf import checks, secrets
+from gandalf import checks, secrets, validate
 from gandalf.schema import check
 from gandalf.scan.detectors import DEPENDENCY_MANIFESTS, LOCKFILES, MIGRATION_DIR, REQUIREMENTS_FILE
 from gandalf.schemas import MONITOR, _normalise
@@ -328,6 +328,8 @@ def validate_reply(plan: PlanState, e: dict, data: dict) -> tuple[dict, list[str
     """Check a model's judgement and the specs it proposes, with every usual plan check."""
     data, _ = _normalise(data, MONITOR)
     errors = check(data, MONITOR)
+    if not errors:
+        errors = validate.privacy_lists_refused(plan, data["prs"])
     if errors:
         return data, errors
     asked = {s["id"] for s in judged(e)}
@@ -381,7 +383,7 @@ def validate_reply(plan: PlanState, e: dict, data: dict) -> tuple[dict, list[str
     repo = checks.RepoView.for_plan(plan.meta["repo"])
     report, _ = checks.check_plan(intent=plan.stage("intent"), design=new_design, decompose=plan.stage("decompose"),
                                   sequence=new_sequence, scan=plan.scan, context=plan.stage("context"),
-                                  repo=repo, security=plan.stage("security"), frozen=frozen)
+                                  repo=repo, frozen=frozen, **validate.placement_reviews(plan))
     report.extend(checks.check_security(plan.stage("security"), new_design))
     errors += report.errors
     return data, errors
