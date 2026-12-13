@@ -4,7 +4,7 @@ already stored, and contracts can drift between passes. A patch
 keeps every unchanged contract byte for byte and leaves the superseded text where it is."""
 from copy import deepcopy
 
-BY_ID = ("contracts", "inventory", "precursors", "external")
+BY_ID = ("contracts", "inventory", "precursors", "external", "personal_data")
 WHOLE = ("summary", "data_model", "components", "wiring", "capabilities", "limitations", "suspected",
          "assumptions", "retired_assumptions")
 OPEN = ("questions", "proposals", "pauses", "verify")

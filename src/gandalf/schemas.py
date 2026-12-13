@@ -16,6 +16,7 @@ O_ID, B_ID, C_ID = r"O-\d+", r"B-\d+", r"C-\d+"
 N_ID, X_ID, S_ID = r"N-\d+", r"X-\d+", r"S-\d+"
 DEC_ID, Q_ID, PA_ID = r"DEC-\d+", r"Q-\d+", r"PA-\d+"
 E_ID = r"E-\d+"
+PD_ID, P_ID = r"PD-\d+", r"P-\d+"
 PR_ID = r"PR-\d{2,}"
 COMPONENT_ID, LEAF_ID = r"\d+", r"\d+\.\d+"
 TRACE_ID = r"(O|B|C|X)-\d+"
@@ -245,6 +246,24 @@ DESIGN = Obj({
     **OPEN_ITEMS,
 })
 
+PERSONAL_DATA = Obj({
+    "id": Str(PD_ID),
+    "name": Str(),                       # plain name, e.g. "A reviewer's approximate location"
+    "category": Str(),                   # one of references.data_categories(), checked by checks.check_personal_data
+    "whose": Str(),                      # whose data it is
+    "why": Str(),                        # why the feature needs it
+    "kept_where": Str(),                 # where it is stored
+    "kept_for": Str(),                   # how long it is kept
+    "readable_by": List(Str(), min_items=1),
+})
+
+# The design of a plan with the privacy review on: decisions may come from the privacy review, and
+# the personal data the feature handles is listed (an empty list is allowed).
+PRIVACY_DECISION = Obj({**DECISION.fields, "source": Obj({
+    "kind": Enum("repo", "designer", "accepted_proposal", "security", "boundary", "privacy"), "ref": Str()})})
+DESIGN_WITH_PRIVACY = Obj({**DESIGN.fields, "decisions": List(PRIVACY_DECISION),
+                           "personal_data": List(PERSONAL_DATA)})
+
 # A design re-run's answer: only what changes, applied to the stored design by
 # gandalf.patch. Decisions are added, never edited; replaced ones are named under `superseded`.
 # Items with ids are added or replaced by id, or dropped by `remove`; the other sections are
@@ -269,6 +288,10 @@ DESIGN_PATCH = Obj({
     "retired_assumptions": Opt(List(RETIRED_ASSUMPTION)),
     **OPEN_ITEMS,
 })
+
+# The same patch for a plan with the privacy review on.
+DESIGN_PATCH_WITH_PRIVACY = Obj({**DESIGN_PATCH.fields, "decisions": Opt(List(PRIVACY_DECISION)),
+                                 "personal_data": Opt(List(PERSONAL_DATA))})
 
 APPROVAL = Obj({"approved": Bool(), "notes": Str(nonempty=False)})
 
@@ -427,6 +450,48 @@ SECURITY = Obj({
     **OPEN_ITEMS,
 })
 
+PRIVACY_FIXES = ("dont_collect", "collect_less", "keep_less", "de_identify", "limit_access", "publish_totals")
+
+DECIDED_AGAINST = Obj({
+    "ref": Str(r"(privacy )?review \d+ [SP]-\d+"),   # the losing fix, by the review that asked for it
+    "review": Enum("security", "privacy"),
+    "summary": SUMMARY,                                 # what the losing fix asked for
+    "won": Str(),                                       # what won, in plain words
+    "winner": Opt(Str(rf"{S_ID}|{P_ID}")),              # the current finding that builds the winning fix
+    "question": Str(Q_ID),                              # the designer's answer that settled it
+    "reason": Str(),                                    # the designer's reason
+})
+
+PRIVACY = Obj({
+    "checked": List(Obj({"data": Str(PD_ID), "questions": List(Str(), min_items=1)})),
+    # one per capability the design switches on: how it could reveal something about a person,
+    # or let someone learn it, that the person wouldn't expect
+    "exposure_cases": List(Obj({"capability": Str(), "case": Str()})),
+    "findings": List(Obj({
+        "id": Str(P_ID),
+        "summary": SUMMARY,
+        "severity": Enum(*SEVERITIES),
+        "concerns": Str(rf"{PD_ID}|{N_ID}|exposure:.+"),
+        "data": Opt(List(Str(PD_ID), unique=True)),       # the personal data entries its fix applies to
+        "issue": Str(),
+        "response": Enum("mitigate", "eliminate", "accept", "limitation"),
+        "fix": Opt(Enum(*PRIVACY_FIXES)),
+        "requirement": Opt(Str()),
+        "external": Opt(Str(E_ID)),                      # puts the requirement in that team's request or handoff instead
+        "citation": Opt(Str()),                          # exactly one id from references.privacy_core_ids()
+        "design_change": Opt(Str()),
+        "reason": Opt(Str()),
+        "reopens": Opt(Obj({"ref": Str(), "why_now": Str()})),
+        "keeps": Opt(Str()),
+        "contradicts": Opt(List(Str(DEC_ID), unique=True)),
+        "breaks": Opt(List(Str(rf"{O_ID}|{B_ID}|{DEC_ID}"), unique=True)),
+        "conflicts_with": Opt(List(Str(r"review \d+ S-\d+"), unique=True)),
+    })),
+    "decided_against": Opt(List(DECIDED_AGAINST)),
+    "dropped": Opt(List(Obj({"ref": Str(), "reason": Str()}))),
+    **OPEN_ITEMS,
+})
+
 # Designer submissions (answers to questions, proposals and pauses).
 ANSWERS = Obj({
     "answers": Opt(List(Obj({
@@ -469,6 +534,7 @@ STAGE_SCHEMAS = {
     "decompose": DECOMPOSE,
     "sequence": SEQUENCE,
     "security": SECURITY,
+    "privacy": PRIVACY,
     "boundary": BOUNDARY,
     "answers": ANSWERS,
 }
@@ -504,12 +570,25 @@ def _fill_empty_lists(stage: str, data: dict) -> list[str]:
     return notes
 
 
-def normalise(stage: str, data):
+def stage_schema(stage: str, privacy_review: bool) -> Spec:
+    """The shape of a stage's output for a plan: the design carries personal_data when the plan has the
+    privacy review on. Every other stage has one shape."""
+    if stage == "design" and privacy_review:
+        return DESIGN_WITH_PRIVACY
+    return STAGE_SCHEMAS[stage]
+
+
+def design_patch_schema(privacy_review: bool) -> Spec:
+    """The shape of a design re-run's patch for a plan."""
+    return DESIGN_PATCH_WITH_PRIVACY if privacy_review else DESIGN_PATCH
+
+
+def normalise(stage: str, data, privacy_review: bool = False):
     """Fix obvious spellings of allowed values before validation, and fill in empty
     lists a model left out."""
-    spec = STAGE_SCHEMAS.get(stage)
-    if spec is None or not isinstance(data, dict):
+    if stage not in STAGE_SCHEMAS or not isinstance(data, dict):
         return data, []
+    spec = stage_schema(stage, privacy_review)
     filled = _fill_empty_lists(stage, data)
     moved = (_drop_finding_ids_from_traces(data) + _strip_reuse_notes(data) + _wrap_how(data)) if stage == "sequence" else []
     data, notes = _normalise(data, spec)

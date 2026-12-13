@@ -12,8 +12,8 @@ from pathlib import Path
 
 from gandalf import checks, secrets
 from gandalf.schema import check
-from gandalf.schemas import CLIENT_FIELDS, INFRA_FIELDS, STAGE_SCHEMAS
-from gandalf.state import PlanState
+from gandalf.schemas import CLIENT_FIELDS, INFRA_FIELDS, STAGE_SCHEMAS, stage_schema
+from gandalf.state import PRIVACY_OFF, PlanState
 
 # an import line in Python, JavaScript/TypeScript or Go: not part of a contract's surface
 IMPORT_LINE = re.compile(r"""\s*(import\s+[\w{*(\"']|from\s+[\w.]+\s+import\s)""")
@@ -98,7 +98,10 @@ def validate_stage(plan: PlanState, stage: str, data: dict) -> checks.Report:
     if stage not in STAGE_SCHEMAS:
         report.errors.append(f"unknown stage {stage!r}")
         return report
-    schema_errors = check(data, STAGE_SCHEMAS[stage])
+    if stage == "privacy" and not plan.privacy_review:
+        report.errors.append(PRIVACY_OFF)
+        return report
+    schema_errors = check(data, stage_schema(stage, plan.privacy_review))
     report.errors += schema_errors
     if stage == "answers" or not isinstance(data, dict):
         return report
