@@ -28,4 +28,4 @@ gandalf = "gandalf.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-gandalf = ["prompts/*.md", "assets/*.png"]
+gandalf = ["prompts/*.md", "assets/*.png", "references/*.json"]
