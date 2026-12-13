@@ -30,8 +30,11 @@ sentence on what's new. Re-opening is allowed and sometimes right; doing it sile
 **Requirements from the earlier privacy review.** If you're shown them, account for every
 one. Usually it still applies: restate it as a finding (same or updated `requirement`) with
 `keeps` set to its `ref`. If it no longer applies (the data it protected is gone, or another
-finding covers it), list it under `dropped` with its `ref` and the `reason`. GANDALF rejects
-a review that leaves one out, so none disappears silently.
+finding covers it), list it under `dropped` with its `ref` and the `reason`. If it has grown
+into a design change, it no longer applies as a requirement: give the finding its
+`design_change` without `keeps`, and list the earlier requirement under `dropped`, saying
+the design change replaces it. GANDALF rejects a review that leaves one out, so none
+disappears silently.
 
 **Fixes the designer decided against.** If you're shown a "Decided against" list, the
 designer chose between two fixes and one lost. Copy each entry into `decided_against`
@@ -40,12 +43,14 @@ exactly as shown, and never ask for the losing fix again.
 **Against a decision.** Before you write any requirement or note, check it against the
 design decisions you're shown. A fix goes against a decision when the decision's text
 would no longer be true once the fix is in, even in part. List every such decision in the
-finding's `contradicts`. Then either make the finding a `design_change` (medium or above;
-the design goes back to the designer), or ask the designer which wins: a question in
-product terms with `about` set to the finding's id, and the decision and the fix as the
-two options. If you're re-running after the designer answered, follow the answer: drop the
-finding or record it as accepted if the decision won, or make the design change if the
-fix won.
+finding's `contradicts`, by its `DEC-` id and nothing else: an answer the designer already
+gave is not a decision, and is re-opened with `reopens`. Then either make the finding a
+`design_change` (medium or above; the design goes back to the designer), or ask the
+designer which wins: a question in product terms with `about` set to the finding's id, and
+the decision and the fix as the two options. If you're re-running after the designer
+answered, follow the answer: drop the finding or record it as accepted if the decision
+won, or make the design change if the fix won. A requirement you gave for it in the
+earlier review then goes under `dropped`, as above.
 
 **Against a security fix.** You're shown the current security review's fixes as `review n
 S-m`. When one of your fixes would pull against one of them (the security fix keeps a
