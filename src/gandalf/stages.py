@@ -103,7 +103,7 @@ def submit(plan: PlanState, stage: str, data: dict, via: str = "cli", model: str
     from gandalf import patch as design_patch
     from gandalf.render import render_design_preview
     from gandalf.schema import check
-    from gandalf.schemas import DESIGN_PATCH, normalise
+    from gandalf.schemas import design_patch_schema, normalise
     from gandalf.validate import validate_stage
 
     if stage == "privacy" and not plan.privacy_review:
@@ -115,13 +115,13 @@ def submit(plan: PlanState, stage: str, data: dict, via: str = "cli", model: str
     if stage == "design" and design_patch.is_patch(data):
         # a re-run answers with what changed; the stored design takes the patch
         previous = plan.previous_design()
-        errors = [design_patch.NO_BASE] if previous is None else check(data, DESIGN_PATCH)
+        errors = [design_patch.NO_BASE] if previous is None else check(data, design_patch_schema(plan.privacy_review))
         if not errors:
             data, errors = design_patch.apply(previous, data)
         if errors:
             plan.record_rejection(stage, via, errors, submitted, model=model)
             return errors
-    data, normalised = normalise(stage, data)
+    data, normalised = normalise(stage, data, plan.privacy_review)
     report = validate_stage(plan, stage, data)
     if not report.ok:
         plan.record_rejection(stage, via, report.errors, submitted, model=model)
