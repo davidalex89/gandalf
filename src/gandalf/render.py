@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from gandalf import PLAN_SCHEMA_VERSION, __version__, checks, codemap, diagnose, diagrams, document, reach, settings
+from gandalf import PLAN_SCHEMA_VERSION, __version__, checks, codemap, diagnose, diagrams, document, reach, references, settings
 from gandalf.document import anchor_id
 from gandalf.state import PlanState, now
 from gandalf.state import _read as _read_json
@@ -1590,6 +1590,25 @@ class Planner:
         out += ["### E. How the planning went", ""] + self.notes_lines()
         return "\n".join(out)
 
+    def data_inventory(self) -> dict:
+        """The data-inventory.json content: each personal data entry the design states, with the
+        privacy fixes that apply to it. Only what the design and the privacy review say goes in."""
+        review = self.privacy or {}
+        fixes = [f for f in _standing_privacy_findings(review, len(self.plan.privacy_reviews()))
+                 if f["response"] in ("mitigate", "eliminate") and f.get("requirement")]
+        return {
+            "format_version": "1",
+            "generator": f"gandalf {__version__}",
+            "generated": now(),
+            "feature": self.intent["title"],
+            "repo": {"name": self.repo["name"], "commit": self.repo["commit"]},     # no paths from this machine
+            "categories": {"names": list(references.data_categories()), "credit": references.category_credit()},
+            "personal_data": [
+                {**{k: e[k] for k in ("id", "name", "category", "whose", "why", "kept_where", "kept_for", "readable_by")},
+                 "privacy_fixes": [f["id"] for f in fixes if f["concerns"] == e["id"] or e["id"] in (f.get("data") or [])]}
+                for e in self.design.get("personal_data") or []],
+        }
+
     def plan_json(self) -> dict:
         return {
             "schema_version": PLAN_SCHEMA_VERSION,
@@ -1721,6 +1740,9 @@ def render_plan(plan: PlanState, split: bool = False) -> Rendered:
     result.files.append(root / "spec.md")
     (root / "plan.json").write_text(json.dumps(p.plan_json(), indent=2, ensure_ascii=False) + "\n")
     result.files.append(root / "plan.json")
+    if plan.privacy_review:
+        (root / "data-inventory.json").write_text(json.dumps(p.data_inventory(), indent=2, ensure_ascii=False) + "\n")
+        result.files.append(root / "data-inventory.json")
     preview = root / "design-for-review.md"
     if preview.exists():
         preview.unlink()
@@ -1756,15 +1778,11 @@ def write_documents(p: Planner, md: str, result: Rendered) -> None:
         result.files.append(pdf)
 
 
-def _review_lines(security: dict | None) -> list[str]:
-    """What the security review of this design asks for, shown at the checkpoint."""
-    if not security:
-        return []
-    required = {f["id"] for f in checks.applied_findings(security)}
-    out = ["", "## Security review", "",
-           "A separate reviewer checked this design before you see it. Fixes are built into the PRs.", ""]
+def _finding_rows(review: dict) -> list[str]:
+    """One line per finding of a review that the designer should know about at the checkpoint."""
+    required = {f["id"] for f in checks.applied_findings(review)}
     rows = []
-    for f in security["findings"]:
+    for f in review["findings"]:
         if f.get("design_change"):
             continue                    # already applied: the design above includes it
         if f.get("carried"):
@@ -1778,7 +1796,46 @@ def _review_lines(security: dict | None) -> list[str]:
             rows.append(f"- **{f['id']} (known limitation):** {f['summary']}. {f.get('reason', '')}")
         elif f["response"] in ("accept", "transfer"):
             rows.append(f"- **{f['id']} ({f['response']}ed risk):** {f['summary']}. {f.get('reason', '')}")
-    return out + (rows or ["Nothing to add."])
+    return rows
+
+
+def _review_lines(security: dict | None) -> list[str]:
+    """What the security review of this design asks for, shown at the checkpoint."""
+    if not security:
+        return []
+    out = ["", "## Security review", "",
+           "A separate reviewer checked this design before you see it. Fixes are built into the PRs.", ""]
+    return out + (_finding_rows(security) or ["Nothing to add."])
+
+
+def _standing_privacy_findings(privacy: dict, number: int) -> list[dict]:
+    """The findings of the privacy review (the number-th) without the ones the designer decided against."""
+    lost = {d["ref"] for d in privacy.get("decided_against") or []}
+    return [f for f in privacy["findings"] if f"privacy review {number} {f['id']}" not in lost]
+
+
+def _privacy_review_lines(design: dict, privacy: dict, number: int) -> list[str]:
+    """What the design does with personal data and what the privacy review of it asks for, shown at
+    the checkpoint after the security review."""
+    out = ["", "## Personal data", ""]
+    entries = design.get("personal_data") or []
+    out += [f"- **{e['id']}: {e['name']}** ({e['category']}). Whose: {e['whose']}. Why it is needed: {e['why']}. "
+            f"Where it is kept: {e['kept_where']}. How long: {e['kept_for']}. Who can read it: {', '.join(e['readable_by'])}."
+            for e in entries] or ["None."]
+    intro = ("A separate reviewer checked how this design handles personal data. It applies no law and makes "
+             "no claim of legal compliance. Fixes are built into the PRs.")
+    out += ["", "## Privacy review", "", intro, ""]
+    standing = {**privacy, "findings": _standing_privacy_findings(privacy, number)}
+    out += _finding_rows(standing) or ["Nothing to add."]
+    cases = [f"- **{x['capability']}**: {x['case']}" for x in privacy["exposure_cases"]]
+    if cases:
+        out += ["", "### Exposure cases", ""] + cases
+    out += ["", "## Decided against", ""]
+    out += [f"- **{d['ref']}** ({d['review']} review asked for it): {d['summary']}. Instead: {d['won']}"
+            + (f" (built by {d['winner']})" if d.get("winner") else "")
+            + f". Your reason ({d['question']}): {d['reason']}"
+            for d in privacy.get("decided_against") or []] or ["None."]
+    return out
 
 
 def render_design_preview(plan: PlanState) -> Path:
@@ -1814,7 +1871,13 @@ def render_design_preview(plan: PlanState) -> Path:
         lines += [f"- {line} [{where}]" for (where, _), line in zip(assumed, _assumption_lines([a for _, a in assumed]))]
     else:
         lines.append("None.")
-    lines += _review_lines(plan.stage("security"))
+    privacy_reviews = plan.privacy_reviews() if plan.privacy_review else []
+    if privacy_reviews:
+        # a security fix the designer decided against is no longer asked for
+        security = checks.without_decided(plan.stage("security"), privacy_reviews[-1], len(plan.security_reviews()))
+        lines += _review_lines(security) + _privacy_review_lines(design, privacy_reviews[-1], len(privacy_reviews))
+    else:
+        lines += _review_lines(plan.stage("security"))
     replaced_shapes = [x["replaces"] for x in design["data_model"] if x.get("replaces")]
     if replaced_shapes:
         # the one call that decides whether this is one release or several
