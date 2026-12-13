@@ -36,9 +36,11 @@ DEFAULT_ESCALATE_AFTER = 2
 
 # Defaults from measured runs. Every real catch came from the design,
 # security and boundary stages, and the security and boundary stages on Sonnet missed findings
-# the strong tier caught, so they stay strong. Context and sequence on Haiku were tested on two
-# repositories each: each sequence needed one retry, as Sonnet's did, and the boundary check
-# found no more in them than in Sonnet's; Haiku's context found a real defect Sonnet's missed.
+# the strong tier caught, so they stay strong. Sequence on Haiku was tested on two
+# repositories: each sequence needed one retry, as Sonnet's did, and the boundary check
+# found no more in them than in Sonnet's, so it is fast. Context was fast at first: on Haiku it
+# found a real defect Sonnet's missed, then on a later repository its trace never reached the
+# table the feature was about. No check can reject a miss like that, so context is standard.
 # Intent and decompose have no fast-tier evidence yet and stay standard. Escalation
 # covers a fast stage that keeps failing.
 DEFAULT_TIERS = {"strong": "opus", "standard": "sonnet", "fast": "haiku"}
