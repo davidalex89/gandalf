@@ -137,10 +137,10 @@ that option means for the product. Then write all their responses to
 summarise the design for the designer in plain language: what's being built, the known
 limitations, anything needed from other teams (who owns it and what's still open), what
 the security review asked for (fixes that will be built in, limitations and accepted
-risks), and, only when this plan has the privacy review, what that asked for in the same
-terms (fixes that will be built in, fixes handed to other teams, fixes decided against)
-along with the personal data the design lists, the assumptions made for them, the decisions (by their summaries) and what each
-rests on. Point them to the file. Ask whether to approve it or what to change. Write `{"approved": true, "notes": ""}`
+risks), the assumptions made for them, the decisions (by their summaries) and what each
+rests on. Only when this plan has the privacy review, also say what the privacy review asked
+for (fixes that will be built in, fixes handed to other teams, fixes decided against) and
+what personal data the design lists. Point them to the file. Ask whether to approve it or what to change. Write `{"approved": true, "notes": ""}`
 or `{"approved": false, "notes": "<what to change>"}` to `PLAN/.state/inbox/approval.json`.
 
 **Verification**: if a stage asks for it, `gandalf prompt <stage> --out "PLAN"` runs the
