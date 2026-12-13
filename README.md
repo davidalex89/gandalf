@@ -308,3 +308,8 @@ and `bin/`.
 ## Licence
 
 [Apache License 2.0](LICENSE).
+
+The category names in `src/gandalf/references/` come from the Fides data categories (fideslang, by Ethyca)
+and are used under the [Creative Commons Attribution 4.0 International licence](https://creativecommons.org/licenses/by/4.0/)
+(CC BY 4.0). The Core items in the same folder come from the NIST Privacy Framework 1.1. The rest of
+GANDALF stays under Apache 2.0.

@@ -1,0 +1,150 @@
+{
+  "source": "NIST Privacy Framework 1.1 Core, National Institute of Standards and Technology (NIST CSWP 40, December 8, 2026, Table 2: Privacy Framework Core, https://doi.org/10.6028/NIST.CSWP.40). Every Subcategory of ID.IM-P, CT.PO-P, CT.DM-P, CT.DP-P and CM.AW-P, in the table's order, wording as published.",
+  "verified": "2026-12-13",
+  "items": [
+    {
+      "id": "ID.IM-P1",
+      "text": "Systems/products/services that process data are inventoried."
+    },
+    {
+      "id": "ID.IM-P2",
+      "text": "Owners or operators (e.g., the organization or third parties such as service providers, partners, customers, and developers) and their roles with respect to the systems/products/services and components (e.g., internal or external) that process data are inventoried."
+    },
+    {
+      "id": "ID.IM-P3",
+      "text": "Categories of individuals (e.g., customers, employees or prospective employees, consumers) whose data are being processed are inventoried."
+    },
+    {
+      "id": "ID.IM-P4",
+      "text": "Data actions of the systems/products/services are inventoried."
+    },
+    {
+      "id": "ID.IM-P5",
+      "text": "The purposes for the data actions are inventoried."
+    },
+    {
+      "id": "ID.IM-P6",
+      "text": "Data elements within the data actions are inventoried."
+    },
+    {
+      "id": "ID.IM-P7",
+      "text": "The data processing environment is identified (e.g., geographic location, internal, cloud, third parties)."
+    },
+    {
+      "id": "ID.IM-P8",
+      "text": "Data processing is mapped, illustrating the data actions and associated data elements for systems/products/services, including components; roles of the component owners/operators; and interactions of individuals or third parties with the systems/products/services."
+    },
+    {
+      "id": "CT.PO-P1",
+      "text": "Policies, processes, and procedures for authorizing data processing (e.g., organizational decisions, individual consent), revoking authorizations, and maintaining authorizations are established and in place."
+    },
+    {
+      "id": "CT.PO-P2",
+      "text": "Policies, processes, and procedures for enabling data review, transfer, sharing or disclosure, alteration, and deletion are established and in place (e.g., to maintain data quality, manage data retention)."
+    },
+    {
+      "id": "CT.PO-P3",
+      "text": "Policies, processes, and procedures for enabling individuals’ data processing preferences and requests are established and in place."
+    },
+    {
+      "id": "CT.PO-P4",
+      "text": "A data life cycle is aligned with the system development lifecycle to support data management."
+    },
+    {
+      "id": "CT.DM-P1",
+      "text": "Data elements can be accessed for review."
+    },
+    {
+      "id": "CT.DM-P2",
+      "text": "Data elements can be accessed for transmission or disclosure."
+    },
+    {
+      "id": "CT.DM-P3",
+      "text": "Data elements can be accessed for alteration."
+    },
+    {
+      "id": "CT.DM-P4",
+      "text": "Data elements can be accessed for deletion."
+    },
+    {
+      "id": "CT.DM-P5",
+      "text": "Data are destroyed according to policy."
+    },
+    {
+      "id": "CT.DM-P6",
+      "text": "Data are transmitted using standardized formats."
+    },
+    {
+      "id": "CT.DM-P7",
+      "text": "Mechanisms for transmitting processing permissions are established and in place."
+    },
+    {
+      "id": "CT.DM-P8",
+      "text": "Mechanisms for transmitting data elements in accordance with processing permissions are established and in place."
+    },
+    {
+      "id": "CT.DM-P9",
+      "text": "Log records are determined, documented, implemented, and reviewed in accordance with policy and incorporating the principle of data minimization."
+    },
+    {
+      "id": "CT.DM-P10",
+      "text": "Technical measures implemented to manage data processing are tested and assessed."
+    },
+    {
+      "id": "CT.DM-P11",
+      "text": "Stakeholder privacy preferences are included in algorithmic design objectives and outputs are evaluated against these preferences."
+    },
+    {
+      "id": "CT.DP-P1",
+      "text": "Data are processed to limit observability, linkability, and singling out (e.g., data actions take place on local devices, privacy-preserving cryptography)."
+    },
+    {
+      "id": "CT.DP-P2",
+      "text": "Data are processed to limit the identification of individuals (e.g., de-identification privacy techniques, tokenization)."
+    },
+    {
+      "id": "CT.DP-P3",
+      "text": "Data are processed to limit the formulation of inferences about individuals’ behavior or activities (e.g., data processing is decentralized, distributed architectures)."
+    },
+    {
+      "id": "CT.DP-P4",
+      "text": "System or device configurations permit selective collection or disclosure of data elements."
+    },
+    {
+      "id": "CT.DP-P5",
+      "text": "Attribute values are substituted with derived attribute values (e.g., providing an \"age older than\" statement rather than the actual age)."
+    },
+    {
+      "id": "CM.AW-P1",
+      "text": "Mechanisms (e.g., notices, internal or public reports) for communicating data processing purposes, practices, associated privacy risks, and options for enabling individuals’ data processing preferences and requests are established and in place."
+    },
+    {
+      "id": "CM.AW-P2",
+      "text": "Mechanisms for obtaining feedback from individuals (e.g., surveys or focus groups) about data processing and associated privacy risks are established and in place."
+    },
+    {
+      "id": "CM.AW-P3",
+      "text": "System/product/service design enables data processing visibility."
+    },
+    {
+      "id": "CM.AW-P4",
+      "text": "Records of data disclosures and sharing are maintained and can be accessed for review or transmission/disclosure."
+    },
+    {
+      "id": "CM.AW-P5",
+      "text": "Data corrections or deletions can be communicated to individuals or organizations (e.g., data sources) in the data processing ecosystem."
+    },
+    {
+      "id": "CM.AW-P6",
+      "text": "Data provenance and lineage are maintained and can be accessed for review or transmission/disclosure."
+    },
+    {
+      "id": "CM.AW-P7",
+      "text": "Impacted individuals and organizations are notified about a privacy breach or event."
+    },
+    {
+      "id": "CM.AW-P8",
+      "text": "Individuals are provided with mitigation mechanisms (e.g., credit monitoring, consent withdrawal, data alteration or deletion) to address impacts of problematic data actions."
+    }
+  ]
+}
