@@ -29,7 +29,7 @@ from pathlib import Path
 
 from gandalf.repo import plans_home
 
-STAGES = ("context", "intent", "design", "security", "decompose", "sequence", "boundary", "monitor")
+STAGES = ("context", "intent", "design", "security", "privacy", "decompose", "sequence", "boundary", "monitor")
 TIERS = ("strong", "standard", "fast")
 NEXT_TIER = {"fast": "standard", "standard": "strong"}
 DEFAULT_ESCALATE_AFTER = 2
@@ -46,6 +46,10 @@ DEFAULT_ESCALATE_AFTER = 2
 DEFAULT_TIERS = {"strong": "opus", "standard": "sonnet", "fast": "haiku"}
 DEFAULT_STAGES = {"context": "standard", "intent": "standard", "design": "strong", "security": "strong",
                   "decompose": "standard", "sequence": "fast", "boundary": "strong", "monitor": "standard"}
+# The privacy review is optional, so its default sits apart from DEFAULT_STAGES: a plan without
+# the review carries no privacy model.
+DEFAULT_PRIVACY_STAGE = "strong"
+DEFAULT_PRIVACY_REVIEW = False
 
 TEMPLATE = """\
 # GANDALF settings: which model runs each planning stage.
@@ -89,7 +93,12 @@ def config_path() -> Path:
     return Path(env).expanduser() if env else plans_home() / "config.toml"
 
 
-def _check(layer: str, tiers: dict, stages: dict) -> None:
+def stages_for(privacy_review: bool) -> tuple[str, ...]:
+    """STAGES, without "privacy" when the review is off."""
+    return STAGES if privacy_review else tuple(s for s in STAGES if s != "privacy")
+
+
+def _check(layer: str, tiers: dict, stages: dict, stage_names: tuple[str, ...] = STAGES) -> None:
     problems = []
     for key, value in tiers.items():
         if key not in TIERS:
@@ -97,8 +106,8 @@ def _check(layer: str, tiers: dict, stages: dict) -> None:
         if not isinstance(value, str) or not value.strip():
             problems.append(f"{layer}: tier '{key}' needs a model name")
     for key, value in stages.items():
-        if key not in STAGES:
-            problems.append(f"{layer}: unknown stage '{key}' (stages are {', '.join(STAGES)})")
+        if key not in stage_names:
+            problems.append(f"{layer}: unknown stage '{key}' (stages are {', '.join(stage_names)})")
         if not isinstance(value, str) or not value.strip():
             problems.append(f"{layer}: stage '{key}' needs a tier or a model name")
     if problems:
@@ -134,9 +143,10 @@ def _check_escalate(layer: str, value) -> None:
         raise SettingsError(f"{layer}: escalate_after must be a whole number, 0 or more (0 turns it off)")
 
 
-def parse_flags(models: list[str] | None, tiers: list[str] | None, escalate_after: int | None = None) -> dict:
+def parse_flags(models: list[str] | None, tiers: list[str] | None, escalate_after: int | None = None,
+                privacy_review: bool = False) -> dict:
     """``--model design=sonnet``, ``--tier strong=claude-opus-5-5`` and ``--escalate-after N``
-    as a settings layer."""
+    as a settings layer. A stage the plan doesn't run is an unknown stage."""
     def pairs(items, flag):
         out = {}
         for item in items or []:
@@ -146,19 +156,22 @@ def parse_flags(models: list[str] | None, tiers: list[str] | None, escalate_afte
             out[key.strip()] = value.strip()
         return out
     layer = {"tiers": pairs(tiers, "--tier"), "stages": pairs(models, "--model"), "run": {}, "retry": {}}
-    _check("command line", layer["tiers"], layer["stages"])
+    _check("command line", layer["tiers"], layer["stages"], stages_for(privacy_review))
     if escalate_after is not None:
         _check_escalate("--escalate-after", escalate_after)
         layer["retry"]["escalate_after"] = escalate_after
     return layer
 
 
-def resolve(*layers: tuple[str, dict]) -> dict:
-    """Merge (name, layer) pairs over the defaults. Returns the plan's settings:
+def resolve(*layers: tuple[str, dict], privacy_review: bool = False) -> dict:
+    """Merge (name, layer) pairs over the defaults. The privacy stage is in the result only when
+    ``privacy_review`` is true; a layer's privacy entry is left out otherwise. Returns the plan's settings:
     {"tiers": {tier: model}, "stages": {stage: tier-or-model}, "run": {...}, "retry": {...},
     "source": {key: layer}}."""
     tiers, stages, run = dict(DEFAULT_TIERS), dict(DEFAULT_STAGES), {}
     retry = {"escalate_after": DEFAULT_ESCALATE_AFTER}
+    if privacy_review:
+        stages["privacy"] = DEFAULT_PRIVACY_STAGE
     source = ({f"tiers.{k}": "default" for k in tiers} | {f"stages.{k}": "default" for k in stages}
               | {"retry.escalate_after": "default"})
     for name, layer in layers:
@@ -166,6 +179,8 @@ def resolve(*layers: tuple[str, dict]) -> dict:
             tiers[k] = v
             source[f"tiers.{k}"] = name
         for k, v in (layer.get("stages") or {}).items():
+            if k == "privacy" and not privacy_review:
+                continue
             stages[k] = v
             source[f"stages.{k}"] = name
         for k, v in (layer.get("run") or {}).items():
@@ -179,7 +194,8 @@ def resolve(*layers: tuple[str, dict]) -> dict:
 
 def model_for(settings: dict, stage: str) -> tuple[str, str]:
     """(model, tier) for a stage; tier is "" when the stage names a model directly."""
-    value = settings["stages"].get(stage) or DEFAULT_STAGES.get(stage, "standard")
+    default = DEFAULT_PRIVACY_STAGE if stage == "privacy" else DEFAULT_STAGES.get(stage, "standard")
+    value = settings["stages"].get(stage) or default
     if value in TIERS:
         return settings["tiers"].get(value) or DEFAULT_TIERS[value], value
     return value, ""
@@ -224,9 +240,12 @@ def table(settings: dict) -> list[str]:
     """One line per stage for people: stage, model, tier, where the setting came from."""
     lines = []
     for stage in STAGES:
+        if stage == "privacy" and "privacy" not in settings["stages"]:
+            continue
         model, tier = model_for(settings, stage)
         src = settings.get("source", {}).get(f"stages.{stage}", "default")
-        if src == "default" and settings["stages"].get(stage) != DEFAULT_STAGES.get(stage):
+        default = DEFAULT_PRIVACY_STAGE if stage == "privacy" else DEFAULT_STAGES.get(stage)
+        if src == "default" and settings["stages"].get(stage) != default:
             src = "the default when the plan was scanned"       # defaults change between versions
         via = f"{tier} tier" if tier else "set directly"
         tier_src = settings.get("source", {}).get(f"tiers.{tier}", "default") if tier else src
