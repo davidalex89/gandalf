@@ -1811,7 +1811,7 @@ def _review_lines(security: dict | None) -> list[str]:
 def _standing_privacy_findings(privacy: dict, number: int) -> list[dict]:
     """The findings of the privacy review (the number-th) without the ones the designer decided against."""
     lost = {d["ref"] for d in privacy.get("decided_against") or []}
-    return [f for f in privacy["findings"] if f"privacy review {number} {f['id']}" not in lost]
+    return [f for f in privacy.get("findings") or [] if f"privacy review {number} {f['id']}" not in lost]
 
 
 def _privacy_review_lines(design: dict, privacy: dict, number: int) -> list[str]:
