@@ -448,10 +448,14 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
         security_reviews = plan.security_reviews()
         # the security fixes still wanted: a fix the designer decided against is gone from the review
         security = checks.without_decided(plan.stage("security"), decided, len(security_reviews))
-        report.extend(checks.check_privacy(data, design, security))
         carried = (decided or {}).get("decided_against") or []
         entries = data.get("decided_against") or []
         lost = {d["ref"] for d in carried + entries}
+        # a conflict the designer settled is refused below, once, not as a fix the security review lacks
+        open_only = {**data, "findings": [
+            {**f, "conflicts_with": [r for r in f["conflicts_with"] if r not in lost]}
+            if f.get("conflicts_with") else f for f in data["findings"]]}
+        report.extend(checks.check_privacy(open_only, design, security))
         report.extend(checks.check_carried(
             _without_decided_refs(data, lost),
             [r for r in checks.earlier_requirements(reviews, label="privacy") if r["ref"] not in lost],
@@ -469,7 +473,12 @@ def _check_content(plan: PlanState, stage: str, data: dict, report: checks.Repor
             for did in f.get("contradicts") or []:
                 if did not in decisions:
                     report.errors.append(f"privacy: {f['id']} contradicts {did}, which isn't a current design decision")
-            against = (f.get("contradicts") or []) + (f.get("conflicts_with") or [])
+            settled_conflicts = [r for r in f.get("conflicts_with") or [] if r in lost]
+            for ref in settled_conflicts:
+                report.errors.append(f"privacy: {f['id']} conflicts with {ref}, which the designer decided "
+                                     "against: leave it out of conflicts_with")
+            against = ([] if f.get("design_change") else f.get("contradicts") or []) + \
+                [r for r in f.get("conflicts_with") or [] if r not in lost]
             if against and not any(len(q.get("options") or []) == 2 for q in data.get("questions") or []
                                    if q.get("about") == f["id"]):
                 report.errors.append(f"privacy: {f['id']} goes against {', '.join(against)}, so ask the designer "
