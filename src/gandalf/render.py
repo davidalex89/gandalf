@@ -1142,9 +1142,9 @@ class Planner:
         """Section 4's privacy review: what it found and what each finding came to, and the ways
         the design could reveal something about a person."""
         p = self.privacy
-        out = ["### Privacy review", "",
-               "A review of how the design handles personal data. It applies no law and makes no claim "
-               "of legal compliance.", ""]
+        intro = ("A review of how the design handles personal data. It applies no law and makes no claim "
+                 "of legal compliance.")
+        out = ["### Privacy review", "", intro, ""]
         out += ["#### Findings", ""]
         if p["findings"]:
             out += ["| ID | Severity | In short | Response | Outcome |", "|---|---|---|---|---|"]
